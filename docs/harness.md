@@ -24,7 +24,7 @@ justru dipelajari model kecil sebagai token yang bisa diabaikan.
 
 ```
 RunTurn(input)            RunTask(goal) → runSubtask → loop(budget)
- └─ loop(st, cfg.MaxSteps): untuk tiap langkah (default 30):
+ └─ loop(st, limits().MaxSteps): untuk tiap langkah (tier model, §3.8):
      ├─ fitContext()         pangkas konteks kalau mulai penuh
      ├─ call(think, st)      satu permintaan ke model
      │   └─ pesan sistem dirakit ulang: prompt + modeNote + ledger
@@ -388,6 +388,49 @@ Yang **tidak** dibangun, dan alasannya: `split_subtask` sebagai tool (lihat 7),
 `Tool.Scope` sebagai mekanisme (cukup filter di `toolSchemas`), tiga tangga
 terpisah, mode kerja keempat, dan heuristik pemicu. Semuanya tercatat di
 `rencana.md`.
+
+### 3.8 Batas mengikuti model — dan diperpanjang oleh bukti
+
+*Sebab:* angka yang dulu tertanam di loop (30 langkah, 6 langkah tanpa bukti,
+`max_tokens` tidak dikirim sama sekali) ditakar untuk model kecil terburuk. Untuk
+Qwen3.5-35B-A3B itu terlalu ketat: pemikiran panjang terpotong oleh batas token
+default server (reasoning ikut dihitung), dan refactor yang sedang lancar
+dihentikan di langkah 30.
+
+*Obat* (`limits.go`), dua lapis:
+
+1. **Tier per nama model** (`limitTiers`, cocok paling spesifik seperti profil):
+   `MaxSteps`, `MaxTokens`, `IdleSteps`, `Extend`. Default tetap harness lama.
+   Profil di `models.json` bisa menimpa per kolom lewat `"limits"`; flag/env
+   (`--max-steps`, `--max-tokens`, `--extend`) menang atas semuanya. Angka
+   `--max-steps` eksplisit adalah janji ke user: tidak diperpanjang kecuali
+   `--extend` juga diberikan.
+2. **Kemampuan dinilai saat berjalan** (`extendBudget`). Tier hanya tebakan
+   awal. Saat anggaran habis, harness melihat apa yang model *lakukan*: ada
+   bukti dalam `IdleSteps` langkah terakhir (`st.evidenceAt` — bukan
+   `progressAt`, yang ikut bergeser saat peringatan tanpa-kemajuan dikirim)
+   atau checkpoint baru, dan tidak sedang mengulang kegagalan (`failStreak <
+   2`) → `+MaxSteps/2` langkah, paling banyak `Extend` kali. Model yang tersesat
+   tidak pernah mendapat ruang; plafon keras tetap ada. Subtask tidak pernah
+   diperpanjang — kehabisan anggaran di sana adalah pemicu split.
+
+Dua perbaikan yang menyertainya:
+
+- **`max_tokens` dipangkas agar muat** (`maxOutput`): `ctx − estTokens − 512`,
+  minimal 2048. vLLM menolak request yang prompt + output-nya melebihi jendela
+  alih-alih memendekkan balasan; meminta 32k di konteks 64k yang hampir penuh
+  akan mengubah pemikiran panjang menjadi error.
+- **Thinking terpotong ≠ file terlalu besar.** `finish_reason: length` dengan
+  `content` kosong tapi reasoning ada berarti model terpotong *sebelum
+  bertindak*. Dengan `history: drop` reasoning itu akan hilang, jadi ekornya
+  (1500 byte) dikembalikan di koreksi dengan perintah bertindak berdasarkan
+  kesimpulannya, bukan mengulang analisis. Koreksi lama ("tulis file dalam
+  bagian kecil") tetap untuk balasan teks yang terpotong.
+
+Test: `TestLimitsFollowTheModel`, `TestMaxTokensSentAndFitsContext`,
+`TestBudgetGrowsOnlyWhileProgressing` (bukti tiap langkah → bertambah; tanpa
+bukti → tidak; `--max-steps` eksplisit → batas keras),
+`TestCutOffThinkingIsHandedBack`.
 
 ## 4. Invarian yang jangan dilanggar
 

@@ -47,6 +47,7 @@ type Profile struct {
 	ToolFormat []string       `json:"tool_format,omitempty"`
 	Ctx        int            `json:"ctx,omitempty"`
 	ExtraBody  map[string]any `json:"extra_body,omitempty"`
+	Limits     *Limits        `json:"limits,omitempty"` // nil = the built-in tier for the model name (limits.go)
 
 	source string
 }

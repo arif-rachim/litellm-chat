@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 VERSION=${1:-$(git describe --tags --always --dirty 2>/dev/null || date +%Y.%m.%d)}
+BUILD_DATE=$(date -u "+%Y-%m-%d %H:%M UTC")
 OUT=dist
 rm -rf "$OUT"; mkdir -p "$OUT"
 
@@ -12,7 +13,7 @@ for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
   ext=""; [ "$os" = windows ] && ext=.exe
   echo "→ $target"
   CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
-    go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$OUT/lchat-$os-$arch$ext" .
+    go build -trimpath -ldflags "-s -w -X main.version=$VERSION -X 'main.buildDate=$BUILD_DATE'" -o "$OUT/lchat-$os-$arch$ext" .
 done
 
 cd "$OUT"
