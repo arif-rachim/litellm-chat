@@ -427,6 +427,21 @@ Dua perbaikan yang menyertainya:
   kesimpulannya, bukan mengulang analisis. Koreksi lama ("tulis file dalam
   bagian kecil") tetap untuk balasan teks yang terpotong.
 
+**Ukuran konteks dari server** (`probectx.go`, dipanggil `lchat probe`). Profil
+bawaan hanya bisa menebak dari nama model (Qwen3.5 mendukung 262k, profilnya
+mematok 64k); yang menentukan adalah server (`--max-model-len` vLLM). Probe
+bertanya berurutan — LiteLLM `/model/info` (`max_input_tokens`,
+`max_output_tokens`/`max_tokens`), `/v1/models` (vLLM/SGLang `max_model_len`,
+OpenRouter `top_provider.context_length` + `max_completion_tokens`, llama.cpp
+`meta.n_ctx_train`), llama.cpp `/props` (`n_ctx`) — dan yang pertama menyebut
+model itu dengan angka masuk akal yang menang. `Ctx` profil diisi dari situ;
+batas output server hanya boleh **menurunkan** `MaxTokens` tier (tier menyatakan
+kebutuhan berpikir, server menyatakan yang diizinkan). Gagal di semua sumber
+bukan error: angka profil tetap. Ini sengaja hanya di `probe`, tidak di tiap
+start, supaya startup tidak menunggu jaringan dan hasilnya tersimpan bisa
+dibaca di `models.json`. Test: `TestProbeContextSources`,
+`TestApplyCtxInfoOnlyLowersOutput`, `TestProbeSavesContext`.
+
 Test: `TestLimitsFollowTheModel`, `TestMaxTokensSentAndFitsContext`,
 `TestBudgetGrowsOnlyWhileProgressing` (bukti tiap langkah → bertambah; tanpa
 bukti → tidak; `--max-steps` eksplisit → batas keras),

@@ -395,6 +395,10 @@ func RunProbe(ctx context.Context, c *Client, model string, base *Profile, w io.
 	noThink := send("prompt /no_think", nil, q+"\n/no_think", false)
 
 	p := *base
+	if base.Limits != nil {
+		l := *base.Limits // the saved profile must not share the base's
+		p.Limits = &l
+	}
 	p.Name = "probe:" + model
 	p.Match = strings.ToLower(model)
 	p.MatchURL = ""
@@ -449,7 +453,30 @@ func RunProbe(ctx context.Context, c *Client, model string, base *Profile, w io.
 	}
 	p.ToolFormat = format
 	p.normalize()
-	fmt.Fprintf(w, "Hasil: thinking control = %s, implicit_open = %v, tool_format = %v\n", t.Control, t.ImplicitOpen, p.ToolFormat)
+
+	// The window the server actually serves, not the one the name suggests.
+	if info := probeContext(ctx, c, model); info.Source != "" {
+		out := "tidak disebut"
+		if info.MaxOut > 0 {
+			out = fmt.Sprintf("%d", info.MaxOut)
+		}
+		ctxs := "tidak disebut"
+		if info.Ctx > 0 {
+			ctxs = fmt.Sprintf("%d", info.Ctx)
+		}
+		fmt.Fprintf(w, "  %-34s konteks %s, output maks %s (%s)\n", "ukuran konteks", ctxs, out, info.Source)
+		applyCtxInfo(&p, info, model)
+	} else {
+		fmt.Fprintf(w, "  %-34s endpoint tidak menyebutkan; tetap %d dari profil (atur LCHAT_CTX kalau berbeda)\n", "ukuran konteks", p.Ctx)
+	}
+	tok := "default server"
+	if p.Limits != nil && p.Limits.MaxTokens > 0 {
+		tok = fmt.Sprintf("%d", p.Limits.MaxTokens)
+	} else if n := tierFor(model).MaxTokens; n > 0 {
+		tok = fmt.Sprintf("%d (tier)", n)
+	}
+	fmt.Fprintf(w, "Hasil: thinking control = %s, implicit_open = %v, tool_format = %v, ctx = %d, max_tokens = %s\n",
+		t.Control, t.ImplicitOpen, p.ToolFormat, p.Ctx, tok)
 	return &p
 }
 
