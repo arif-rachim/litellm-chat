@@ -18,7 +18,9 @@ type Config struct {
 	Ctx                    int // 0 = from profile
 	ToolMax                int
 	Temperature            *float64
-	MaxSteps               int
+	MaxSteps               int    // 0 = from the model's limits
+	MaxTokens              int    // 0 = from the model's limits
+	Extend                 int    // 0 = from the model's limits; <0 = never extend
 	Think                  string // auto | on | off
 	Mode                   string // plan | ask | auto
 	Yolo, CheckTS          bool
@@ -135,14 +137,14 @@ func (a *Agent) RunTurn(ctx context.Context, input string) error {
 	}
 	a.log.Event("turn", map[string]any{"input": input, "images": imgs, "model": a.model, "mode": a.cfg.Mode, "profile": a.profile.Describe()})
 	start := time.Now()
-	out, err := a.loop(ctx, st, a.cfg.MaxSteps)
+	out, err := a.loop(ctx, st, a.limits().MaxSteps)
 	a.log.Event("turn_end", map[string]any{"outcome": out.String(), "steps": st.step, "seconds": time.Since(start).Seconds(),
 		"err": errString(err), "checkpoints": len(st.handoffs)})
 	if err != nil {
 		return err
 	}
 	if out == outBudget {
-		a.ui.Warn(fmt.Sprintf("berhenti: batas %d langkah tercapai (--max-steps)", a.cfg.MaxSteps))
+		a.ui.Warn(fmt.Sprintf("berhenti: batas %d langkah tercapai (--max-steps / limits model)", st.step))
 		a.reportUnfinished(ctx, st)
 		if a.plan == nil {
 			// The reactive harness has just proven the task is too big for one
@@ -215,7 +217,10 @@ func errString(err error) string {
 // except through checkpoint.
 func (a *Agent) loop(ctx context.Context, st *turnState, maxSteps int) (loopOutcome, error) {
 	known := func(n string) bool { return toolByName(normalizeToolName(n)) != nil }
-	for st.step = 0; st.step < maxSteps; st.step++ {
+	for st.step = 0; ; st.step++ {
+		if st.step >= maxSteps && !a.extendBudget(st, &maxSteps) {
+			break
+		}
 		a.fitContext()
 		think := wantThink(a.cfg.Think, st)
 		st.needThink = false
@@ -260,6 +265,18 @@ func (a *Agent) loop(ctx context.Context, st *turnState, maxSteps int) (loopOutc
 		}
 
 		if len(calls) == 0 {
+			if resp.FinishReason == "length" && st.lengthNudges < 2 && content == "" && resp.Reasoning != "" {
+				// Cut off while still thinking: nothing was said or done, and
+				// with history "drop" the reasoning is about to vanish. Hand
+				// its tail back, so the next reply acts on what was worked
+				// out instead of starting the same long think over.
+				st.lengthNudges++
+				a.harness("thinking terpotong (batas token output) sebelum bertindak: bagian akhirnya dikembalikan, minta langsung bertindak", correction(
+					"Your thinking was cut off by the output token limit before you replied or called a tool.",
+					"The reasoning was too long for one reply. Its last part:\n"+tail(resp.Reasoning, 1500),
+					"Do not restart the analysis. Act on what you worked out: make the next concrete tool call now. If a decision is still open, take the smallest step that settles it (read one file, run one command).", ""))
+				continue
+			}
 			if resp.FinishReason == "length" && st.lengthNudges < 2 {
 				st.lengthNudges++
 				a.harness("balasan terpotong (batas token), minta lanjut", correction(
@@ -456,17 +473,19 @@ func (a *Agent) checkpoint(st *turnState) {
 func (a *Agent) checkProgress(st *turnState) (stop bool) {
 	if st.evidence {
 		st.progressAt, st.evidence = st.step, false
+		st.evidenceAt, st.hasEvidence = st.step, true
 		return false
 	}
-	if st.step-st.progressAt < noProgressSteps {
+	idle := a.limits().IdleSteps
+	if st.step-st.progressAt < idle {
 		return false
 	}
 	st.progressAt = st.step
 	st.idleFired++
 	st.needThink = true
-	screen, msg, stop := noProgress(st.idleFired, a.askLine != nil && a.sub == nil)
+	screen, msg, stop := noProgress(st.idleFired, idle, a.askLine != nil && a.sub == nil)
 	if a.sub != nil && st.idleFired >= 2 && a.sub.want == subNone {
-		a.sub.want, a.sub.reason, stop = subBlocked, fmt.Sprintf("no new evidence for %d steps", 2*noProgressSteps), true
+		a.sub.want, a.sub.reason, stop = subBlocked, fmt.Sprintf("no new evidence for %d steps", 2*idle), true
 	}
 	a.harness(screen, msg)
 	if stop {
@@ -559,6 +578,9 @@ func (a *Agent) call(ctx context.Context, think bool, st *turnState) (*Response,
 		body["temperature"] = *a.cfg.Temperature
 	}
 	body["messages"] = msgs
+	if n := a.maxOutput(msgs); n > 0 {
+		body["max_tokens"] = n
+	}
 	a.log.Event("request", map[string]any{"step": st.step, "think": thinking, "msgs": len(msgs), "tokens_est": estTokens(msgs),
 		"extra": strings.Join(extra, "\n\n"), "tools": len(toolSchemas(a.sub != nil))})
 	a.ui.BeginResponse(thinking)

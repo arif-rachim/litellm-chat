@@ -36,7 +36,8 @@ The harness is what keeps small models on track:
 - **Images.** Screenshots can be sent to the model via Ctrl+V, `/img`, pasting a file path, or typing its path in the message. Attachments are always named in the text so that small models are aware there is an image, and if the model calls `read_file` on an image file, the harness attaches the image instead of answering "binary file".
 - **Auto-check** after writing or editing a file: `node --check`, JSON validation, and `py_compile`. `tsc` only runs with `--check-ts`.
 - **Session log.** Every session is written to `~/.local/state/lchat/sessions/<time>.jsonl`: every request along with what the harness added, every reply and tool call, every tool result, every harness correction, every screen line. It has one purpose: to be taken into analysis to see where the model (or its harness) wastes steps. `/log` shows its path; `--no-log` or `LCHAT_LOG=off` turns it off. It contains tool output, so don't share it raw.
-- **Model profiles.** Everything model-specific (how to switch thinking, sampling, tool call format, context size) lives in a profile. If you switch models, run `lchat probe`.
+- **Model profiles.** Everything model-specific (how to switch thinking, sampling, tool call format, context size) lives in a profile. If you switch models, run `lchat probe` (`--save` stores the result in `models.json`): it finds out how to switch thinking and which tool call format works, and asks the endpoint for the context window it really serves and the output limit — LiteLLM `/model/info`, vLLM/SGLang `max_model_len`, OpenRouter `context_length`/`max_completion_tokens`, llama.cpp `/props` — instead of trusting the 64k a profile guesses from the model name. An output limit from the server only ever lowers the tier's; when the endpoint says nothing, the profile's numbers stay.
+- **The leash fits the model.** How tightly the harness holds a model — steps per turn, output tokens per reply (reasoning included), and steps without new evidence before it speaks up — comes from a tier picked by model name (`limits.go`), which a profile can override with `"limits": {"max_steps": 80, "max_tokens": 32768, "idle_steps": 8, "extend": 2}`. Qwen3.5 gets 60 steps and 32k output tokens; unknown models keep the original strict harness (30 steps, server-default output). On top of that, capability is judged at run time: when a turn reaches its step budget while still producing evidence (new files read, verified changes, checkpoints) and not repeating a failure, the budget grows by half, up to `extend` times. A model that is lost never earns the room. `max_tokens` is shrunk so prompt plus output always fit the context, and a reply cut off mid-thinking gets the tail of its reasoning back with an instruction to act on it, instead of starting the same long think over. The banner and `/model` show the limits in force.
 
 ## Tech stack
 
@@ -66,7 +67,7 @@ On the target machine:
 
 ```bash
 install -Dm755 lchat-linux-amd64 ~/.local/bin/lchat
-lchat -version
+lchat --version     # version, build date and commit
 lchat config        # set up endpoint, key, and model
 ```
 
@@ -115,6 +116,8 @@ From highest priority: command-line flags, environment variables, the `.env` fil
 | `LCHAT_MODEL` | `qwen3.5-35b-a3b` | model name/alias |
 | `LCHAT_CTX` | from profile | context limit (tokens) |
 | `LCHAT_TOOL_MAX` | `8000` | byte limit of tool output sent to the model |
+| `LCHAT_MAX_STEPS` | from model limits | steps per turn; an explicit value is a hard limit (no automatic extension unless `--extend` is given) |
+| `LCHAT_MAX_TOKENS` | from model limits | output tokens per reply, reasoning included |
 | `LCHAT_TEMPERATURE` | from profile | temperature override |
 | `LCHAT_MODELS` | `~/.config/lchat/models.json` | model profile file |
 | `LCHAT_LOG` | (on) | `off` disables the session log |
@@ -137,7 +140,7 @@ lchat config                            # set up endpoint, key, and model (guide
 lchat probe -m qwen3.8-27b --save       # detect a new model's behavior, save its profile
 ```
 
-Flags: `-m`, `-p`, `-i <image>`, `--task`, `--planner-model`, `--subtask-steps 8`, `--yolo`, `--mode plan|ask|auto`, `--max-steps 30`, `--think auto|on|off`, `--quiet-think`, `--check-ts`, `--raw`, `-v`.
+Flags: `-m`, `-p`, `-i <image>`, `--task`, `--planner-model`, `--subtask-steps 8`, `--yolo`, `--mode plan|ask|auto`, `--max-steps N` (0 = model limits), `--max-tokens N`, `--extend N` (-1 = never), `--version` / `-V`, `--think auto|on|off`, `--quiet-think`, `--check-ts`, `--raw`, `-v`.
 
 REPL commands: `/config`, `/clear`, `/task <request>`, `/mode [name]`, `/img <path>`, `/paste`, `/model [filter]`, `/profile`, `/think [auto|on|off]`, `/env`, `/help`, `/exit`. Type `/` then Tab to complete command names; the list of candidates appears on its own as you type. `/model` opens the same picker as the wizard, and `/model qwen` only filters it. End a line with `\` for multi-line input.
 

@@ -687,6 +687,7 @@ func TestNoProgressBudget(t *testing.T) {
 	}
 	replies = append(replies, textReply("Selesai."))
 	a, _, _, screen := newFakeAgent(t, replies...)
+	a.profile.Limits = &Limits{IdleSteps: 6} // the window this test counts in, whatever the model's tier
 	a.RunTurn(context.Background(), "cari")
 	warned := 0
 	for _, m := range a.msgs {
@@ -712,6 +713,7 @@ func TestNoProgressBudget(t *testing.T) {
 	}
 	replies = append(replies, textReply("Selesai."))
 	a, _, _, _ = newFakeAgent(t, replies...)
+	a.profile.Limits = &Limits{IdleSteps: 6}
 	a.RunTurn(context.Background(), "cari")
 	for _, m := range a.msgs {
 		if strings.Contains(m.Content, "without new evidence") {

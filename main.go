@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -109,7 +108,8 @@ func baseConfig() *Config {
 		Model:        envOr("LCHAT_MODEL", firstNonEmpty(configFile.Model, "qwen3.5-35b-a3b")),
 		Ctx:          envInt("LCHAT_CTX", 0),
 		ToolMax:      envInt("LCHAT_TOOL_MAX", 8000),
-		MaxSteps:     30,
+		MaxSteps:     envInt("LCHAT_MAX_STEPS", 0),
+		MaxTokens:    envInt("LCHAT_MAX_TOKENS", 0),
 		Think:        "auto",
 		Mode:         envOr("LCHAT_MODE", "ask"),
 		PlannerModel: envOr("LCHAT_PLANNER_MODEL", configFile.PlannerModel),
@@ -132,9 +132,6 @@ func baseConfig() *Config {
 	}
 	return cfg
 }
-
-// version is stamped at build time: -ldflags "-X main.version=v1.2.3".
-var version = "dev"
 
 const usage = `lchat: agent coding mini untuk terminal (LiteLLM / OpenAI-compatible)
 
@@ -172,7 +169,9 @@ func main() {
 	var images []string
 	fs.Func("i", "lampirkan gambar (boleh diulang)", func(v string) error { images = append(images, v); return nil })
 	fs.BoolVar(&cfg.Yolo, "yolo", false, "jalankan tool tanpa minta izin")
-	fs.IntVar(&cfg.MaxSteps, "max-steps", cfg.MaxSteps, "batas langkah per giliran")
+	fs.IntVar(&cfg.MaxSteps, "max-steps", cfg.MaxSteps, "batas langkah per giliran (0 = dari limits model; angka eksplisit tidak diperpanjang otomatis)")
+	fs.IntVar(&cfg.MaxTokens, "max-tokens", cfg.MaxTokens, "batas token output per balasan, reasoning termasuk (0 = dari limits model)")
+	fs.IntVar(&cfg.Extend, "extend", cfg.Extend, "berapa kali anggaran langkah boleh bertambah selama model maju (0 = dari limits model, -1 = tidak pernah)")
 	fs.StringVar(&cfg.PlannerModel, "planner-model", cfg.PlannerModel, "model penyusun rencana untuk /task (kosong = model utama)")
 	fs.IntVar(&cfg.SubSteps, "subtask-steps", cfg.SubSteps, "anggaran langkah dasar per subtask di /task")
 	fs.BoolVar(&cfg.Task, "task", false, "pecah tugas -p jadi subtask terverifikasi")
@@ -183,10 +182,11 @@ func main() {
 	fs.BoolVar(&cfg.CheckTS, "check-ts", false, "auto-check file .ts dengan tsc --noEmit (lambat)")
 	fs.BoolVar(&cfg.Raw, "raw", false, "tampilkan markdown mentah")
 	fs.BoolVar(&cfg.Verbose, "v", false, "tampilkan output tool lengkap")
-	showVersion := fs.Bool("version", false, "tampilkan versi lalu keluar")
+	showVersion := fs.Bool("version", false, "tampilkan versi dan tanggal build lalu keluar")
+	fs.BoolVar(showVersion, "V", false, "sama dengan --version")
 	_ = fs.Parse(os.Args[1:])
 	if *showVersion {
-		fmt.Printf("lchat %s (%s/%s, go %s)\n", version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		fmt.Println(versionLine())
 		return
 	}
 	if *prompt == "" && fs.NArg() > 0 {
@@ -477,8 +477,9 @@ func banner(a *Agent) {
 	if !a.profile.CanSwitch() {
 		think += ", model " + a.profile.Thinking.Control
 	}
-	a.ui.Info(fmt.Sprintf("lchat %s · %s · profil %s · thinking %s\n%s\nmode: %s · Tab ganti mode · Ctrl+V tempel gambar · /help · Ctrl+D keluar",
-		version, a.model, a.profile.Describe(), think, a.cwd, modeLabel(a.cfg.Mode)))
+	ver, date, _ := versionInfo()
+	a.ui.Info(fmt.Sprintf("lchat %s (%s) · %s · profil %s · thinking %s\n%s\n%s\nmode: %s · Tab ganti mode · Ctrl+V tempel gambar · /help · Ctrl+D keluar",
+		ver, date, a.model, a.profile.Describe(), think, a.describeLimits(), a.cwd, modeLabel(a.cfg.Mode)))
 	if a.log != nil {
 		a.ui.Info("log sesi: " + a.log.Path + " · /log")
 	}
@@ -611,7 +612,7 @@ func command(a *Agent, in *input, input string, sigs chan os.Signal) (quit bool)
 		}
 	case "/model":
 		changeModel(a, in, strings.Join(f[1:], " "))
-		a.ui.Info(fmt.Sprintf("model %s · profil %s", a.model, a.profile.Describe()))
+		a.ui.Info(fmt.Sprintf("model %s · profil %s\n%s", a.model, a.profile.Describe(), a.describeLimits()))
 	case "/profile":
 		a.ui.Info(MarshalJSONText(a.profile))
 	case "/mode":

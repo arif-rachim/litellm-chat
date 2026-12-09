@@ -57,6 +57,11 @@ type turnState struct {
 	handoffs  []handoff
 	readSeen  map[string]bool // every path read this turn, across windows
 	milestone []string        // todo items just closed with verified work
+
+	extended         int // times the step budget grew this turn (extendBudget)
+	evidenceAt       int // step of the last real evidence; progressAt also moves on a warning
+	hasEvidence      bool
+	handoffsAtExtend int
 }
 
 // handoff is what one verified milestone leaves behind for the next context
@@ -75,14 +80,18 @@ type handoff struct {
 // context. Only the step budget, the handoffs and the turn-level nudges stay.
 func (st *turnState) newWindow() {
 	*st = turnState{
-		step:         st.step,
-		handoffs:     st.handoffs,
-		readSeen:     st.readSeen,
-		planAsked:    st.planAsked,
-		lengthNudges: st.lengthNudges,
-		emptyNudged:  st.emptyNudged,
-		needThink:    true,
-		progressAt:   st.step,
+		step:             st.step,
+		handoffs:         st.handoffs,
+		readSeen:         st.readSeen,
+		planAsked:        st.planAsked,
+		lengthNudges:     st.lengthNudges,
+		emptyNudged:      st.emptyNudged,
+		needThink:        true,
+		progressAt:       st.step,
+		extended:         st.extended,
+		evidenceAt:       st.evidenceAt,
+		hasEvidence:      st.hasEvidence,
+		handoffsAtExtend: st.handoffsAtExtend,
 	}
 }
 
@@ -192,19 +201,19 @@ func contentHash(path string) (string, bool) {
 
 // noProgress is the message for a run of steps that brought nothing new. Like
 // the failure ladder it changes the ask each time instead of repeating it.
-func noProgress(nth int, canAsk bool) (screen, msg string, stop bool) {
+func noProgress(nth, idle int, canAsk bool) (screen, msg string, stop bool) {
 	switch {
 	case nth == 1:
-		return fmt.Sprintf("%d langkah tanpa bukti baru: minta model menyebut apa yang kurang", noProgressSteps),
+		return fmt.Sprintf("%d langkah tanpa bukti baru: minta model menyebut apa yang kurang", idle),
 			correction(
-				fmt.Sprintf("%d steps passed without new evidence: no file read for the first time, no change, no new kind of failure, no verification passed.", noProgressSteps),
+				fmt.Sprintf("%d steps passed without new evidence: no file read for the first time, no change, no new kind of failure, no verification passed.", idle),
 				"Steps that bring nothing new are the search going in circles, whatever they look like.",
 				"Say in one line what you are missing (a file, a fact, a command's output), get it in ONE call, or give your final answer.", ""),
 			false
 	case nth == 2 && canAsk:
 		return "masih tanpa bukti baru: harus bertanya ke user",
 			correction(
-				fmt.Sprintf("Another %d steps without new evidence.", noProgressSteps),
+				fmt.Sprintf("Another %d steps without new evidence.", idle),
 				"You are guessing, and guessing costs the user more than asking does.",
 				"Call ask_user now: one line on what is blocking you, and 2-4 concrete options.",
 				`ask_user {"question": "Saya tidak menemukan di mana konfigurasi dibaca. Mana yang benar?", "options": ["config.yaml di root", "environment variable", "Lewati dulu"]}`),

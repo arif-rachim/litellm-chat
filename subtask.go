@@ -158,7 +158,7 @@ func (a *Agent) RunTask(ctx context.Context, goal string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if p.steps > a.cfg.MaxSteps*3 {
+		if p.steps > a.limits().MaxSteps*3 {
 			a.ui.Warn("anggaran langkah total habis; tugas dihentikan")
 			break
 		}
