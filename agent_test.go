@@ -129,19 +129,20 @@ func TestStreamedToolCallAndAdaptiveThinking(t *testing.T) {
 	}
 }
 
-func TestInvalidJSONStopsAfterThreeTries(t *testing.T) {
+func TestInvalidJSONAdvisedAfterThreeTries(t *testing.T) {
 	bad := toolReply("read_file", `{"path": `)
-	a, f, _, screen := newFakeAgent(t, bad, bad, bad, textReply("never reached"))
+	a, f, _, screen := newFakeAgent(t, bad, bad, bad, textReply("Maaf, argumennya rusak."))
 	a.RunTurn(context.Background(), "go")
-	if len(f.reqs) != 3 {
-		t.Fatalf("requests = %d, want 3", len(f.reqs))
+	// Saran, bukan stop: model masih dapat giliran untuk menjawab.
+	if len(f.reqs) != 4 {
+		t.Fatalf("requests = %d, want 4", len(f.reqs))
 	}
 	tm := toolMsgs(a)
 	if !strings.Contains(tm[0].Content, "not valid JSON") || !strings.Contains(tm[0].Content, "Example:") {
 		t.Fatalf("correction: %q", tm[0].Content)
 	}
 	if !strings.Contains(screen.String(), "3x") {
-		t.Fatalf("user not told why the turn stopped:\n%s", screen)
+		t.Fatalf("user not told about the repeated format mistake:\n%s", screen)
 	}
 }
 
@@ -368,38 +369,25 @@ func failRes(out string) ToolResult {
 func TestEscalationLadder(t *testing.T) {
 	const errOut = "exit_code: 1\nError: cannot find module 'auth'"
 	st := &turnState{}
-	step := func(canAsk bool) (string, bool) {
+	step := func() string {
 		st.noteResult("bash", failRes(errOut))
-		_, msg, stop := st.escalate(canAsk)
-		return msg, stop
+		_, msg := st.escalate()
+		return msg
 	}
-	if msg, _ := step(true); msg != "" {
+	if msg := step(); msg != "" {
 		t.Fatalf("kegagalan pertama belum boleh eskalasi: %q", msg)
 	}
-	msg, stop := step(true)
-	if stop || !strings.Contains(msg, "proven wrong") {
+	if msg := step(); !strings.Contains(msg, "proven wrong") {
 		t.Fatalf("anak tangga 2 harus meminta diagnosis: %q", msg)
 	}
-	msg, stop = step(true)
-	if stop || !strings.Contains(msg, "Change the kind of step") {
-		t.Fatalf("anak tangga 3 harus memaksa ganti jenis langkah: %q", msg)
+	if msg := step(); !strings.Contains(msg, "Change the kind of step") {
+		t.Fatalf("anak tangga 3 harus menyarankan ganti jenis langkah: %q", msg)
 	}
-	msg, stop = step(true)
-	if stop || !strings.Contains(msg, "ask_user") {
-		t.Fatalf("anak tangga 4 harus menyuruh bertanya: %q", msg)
-	}
-	if msg, stop = step(true); !stop || msg == "" {
-		t.Fatalf("anak tangga terakhir harus menghentikan giliran: %q stop=%v", msg, stop)
-	}
-	// Tanpa cara bertanya (mode -p), tangga ask_user dilewati: langsung berhenti.
-	st = &turnState{}
-	for i := 0; i < 3; i++ {
-		st.noteResult("bash", failRes(errOut))
-		st.escalate(false)
-	}
-	st.noteResult("bash", failRes(errOut))
-	if _, _, stop := st.escalate(false); !stop {
-		t.Fatal("tanpa ask_user, giliran harus berhenti di anak tangga 4")
+	// Sesudah itu harness diam: tidak ada paksaan ask_user, tidak ada stop.
+	for i := 0; i < 5; i++ {
+		if msg := step(); msg != "" {
+			t.Fatalf("setelah anak tangga 3 tidak boleh ada pesan lagi: %q", msg)
+		}
 	}
 }
 
@@ -464,7 +452,7 @@ func TestLedgerTravelsInEveryRequest(t *testing.T) {
 func TestLadderChangesShapeOfTask(t *testing.T) {
 	fail := toolReply("bash", `{"command": "cat tidak-ada.txt"}`)
 	fail2 := toolReply("bash", `{"command": "cat ./tidak-ada.txt"}`)
-	a, _, _, screen := newFakeAgent(t, fail, fail2, fail, fail2, fail, textReply("menyerah"))
+	a, f, _, screen := newFakeAgent(t, fail, fail2, fail, fail2, fail, textReply("menyerah"))
 	a.askLine = func(ctx context.Context, p string) (string, error) { return "", nil } // bisa bertanya
 	a.RunTurn(context.Background(), "buka file itu")
 
@@ -474,11 +462,11 @@ func TestLadderChangesShapeOfTask(t *testing.T) {
 			harness = append(harness, m.Content)
 		}
 	}
-	if len(harness) < 3 {
-		t.Fatalf("harness hanya mengirim %d koreksi:\n%s", len(harness), strings.Join(harness, "\n--\n"))
+	if len(harness) != 2 {
+		t.Fatalf("harness harus mengirim tepat 2 saran (diagnosis, ganti langkah), dapat %d:\n%s", len(harness), strings.Join(harness, "\n--\n"))
 	}
 	joined := strings.Join(harness, "\n")
-	for _, want := range []string{"proven wrong", "Change the kind of step", "ask_user"} {
+	for _, want := range []string{"proven wrong", "Change the kind of step"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("tangga eskalasi kehilangan %q:\n%s", want, joined)
 		}
@@ -492,6 +480,10 @@ func TestLadderChangesShapeOfTask(t *testing.T) {
 	}
 	if !strings.Contains(screen.String(), "kegagalan yang sama") {
 		t.Fatalf("user tidak diberi tahu ada rentetan kegagalan:\n%s", screen)
+	}
+	// Tidak ada yang menghentikan giliran: kelima percobaan dan jawaban akhir jalan.
+	if len(f.reqs) != 6 || strings.Contains(screen.String(), "dihentikan") {
+		t.Fatalf("tangga tidak boleh menghentikan giliran: %d permintaan\n%s", len(f.reqs), screen)
 	}
 }
 
@@ -543,12 +535,16 @@ func TestHarnessRunsVerifier(t *testing.T) {
 		}
 	}
 
-	// Gagal: hasilnya kembali ke model sebagai bukti, dan kalau terus gagal,
-	// tangga eskalasi yang sama menghentikan giliran.
+	// Gagal: hasilnya kembali ke model sebagai bukti. Kalau terus gagal,
+	// jawaban dikembalikan paling banyak maxVerifyRejects kali, lalu diterima
+	// dengan peringatan: tidak ada stop, tidak ada putaran tanpa akhir.
 	a, f, _, screen = newFakeAgent(t,
 		toolReply("write_file", `{"path": "config.yaml", "content": "a: 1"}`),
 		textReply("Selesai."),
 		textReply("Sudah saya perbaiki."),
+		textReply("Sekarang sudah benar."),
+		textReply("Pasti sudah beres."),
+		textReply("never reached"),
 	)
 	a.env.VerifyCmds = []string{"test -f tidak-ada.txt"}
 	a.RunTurn(context.Background(), "tulis config")
@@ -564,11 +560,14 @@ func TestHarnessRunsVerifier(t *testing.T) {
 	if evidence == 0 || ladder == 0 {
 		t.Fatalf("kegagalan verifikasi harus jadi bukti (%d) dan menaiki tangga (%d)", evidence, ladder)
 	}
-	if !strings.Contains(screen.String(), "giliran dihentikan") {
-		t.Fatalf("verifikasi yang terus gagal harus menghentikan giliran:\n%s", screen)
+	if evidence != maxVerifyRejects {
+		t.Fatalf("jawaban harus dikembalikan tepat %d kali, dapat %d", maxVerifyRejects, evidence)
 	}
-	if len(f.reqs) > 6 {
-		t.Fatalf("terlalu banyak putaran sebelum berhenti: %d", len(f.reqs))
+	if !strings.Contains(screen.String(), "jawaban model diterima apa adanya") || strings.Contains(screen.String(), "giliran dihentikan") {
+		t.Fatalf("verifikasi yang terus gagal harus diterima dengan peringatan, bukan dihentikan:\n%s", screen)
+	}
+	if len(f.reqs) != 5 {
+		t.Fatalf("permintaan = %d, mau 5 (1 tulis + 4 jawaban)", len(f.reqs))
 	}
 
 	// Tanpa perintah verifikasi yang dikenal, jalur lama (pengingat) tetap ada.

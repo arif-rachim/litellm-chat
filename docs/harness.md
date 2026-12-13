@@ -24,7 +24,7 @@ justru dipelajari model kecil sebagai token yang bisa diabaikan.
 
 ```
 RunTurn(input)            RunTask(goal) → runSubtask → loop(budget)
- └─ loop(st, limits().MaxSteps): untuk tiap langkah (tier model, §3.8):
+ └─ loop(st, limits().MaxSteps): untuk tiap langkah (0 = tanpa batas, §3.8):
      ├─ fitContext()         pangkas konteks kalau mulai penuh
      ├─ call(think, st)      satu permintaan ke model
      │   └─ pesan sistem dirakit ulang: prompt + modeNote + ledger
@@ -150,26 +150,30 @@ di hitungan ketiga. Bagi model kecil itu dua-duanya buruk: koreksinya tidak
 mengubah distribusi keluaran, dan berhentinya terlalu cepat untuk sebuah
 pencarian yang sah.
 
-*Obat:* `turnState.escalate(canAsk)` mengembalikan koreksi yang **berbeda
+*Obat:* `turnState.escalate()` mengembalikan koreksi yang **berbeda
 bentuknya** di tiap anak tangga, dan hanya sekali per tingkat (`st.rungDone`):
 
 | Rentetan | Yang diminta |
 |---|---|
 | 2× | Tulis tiga baris: yang diharapkan, yang terjadi, asumsi mana yang terbukti salah. Lalu **satu** hipotesis baru. Thinking dinyalakan (`st.needThink`). |
 | 3× | Wajib ganti jenis langkah (`switchAdvice`): habis mengedit → baca file dan titik errornya; habis menjalankan perintah → buka file yang disebut error; habis membaca → reproduksi dengan bash. |
-| 4× | Wajib `ask_user` dengan 2-4 opsi konkret. Dilewati kalau tidak ada cara bertanya (`a.askLine == nil`, mis. mode `-p`). |
-| ≥5× | Giliran dihentikan; model diminta merangkum apa yang dicoba dan apa yang dibutuhkan agar bisa lanjut. |
+| ≥4× | Diam. Tidak ada paksaan `ask_user` dan giliran **tidak pernah dihentikan** oleh tangga: tanpa batas langkah, user yang memutuskan kapan cukup (Ctrl+C). |
+
+Dulu 4× mewajibkan `ask_user` dan 5× menghentikan giliran. Itu dibuang: untuk
+model yang lebih mampu, berhenti paksa lebih sering memotong pencarian yang sah
+daripada menyelamatkan token. Di mode `--harness minimal` tangga ini mati sama
+sekali (§3.9).
 
 **Kegagalan protokol tidak masuk tangga ini.** `bad_json:`, `bad_args:`,
 `unknown_tool:`, `plan_mode` (lihat `isProtocolFailure`) adalah model gagal
 *bicara*, bukan gagal *berpikir*. Menyuruhnya "mendiagnosis idenya" tidak
 menolong, dan tanda tangan tool beserta contohnya sudah dikirim pada koreksi
-pertama. Jadi jalurnya tetap seperti dulu: satu kesempatan lagi, lalu berhenti
-di hitungan ketiga.
+pertama. Jadi di hitungan ketiga hanya ada satu saran dengan kata-kata biasa
+(tulis panggilannya dengan cara lain, atau jelaskan ke user), tanpa berhenti.
 
-Saat sebuah anak tangga dikirim, sisa panggilan dalam batch yang sama
-dibatalkan ("Skipped: the harness interrupted this batch") supaya model
-benar-benar bereaksi terhadap koreksinya, bukan menyelesaikan rencana lama.
+Saat sebuah anak tangga dikirim, sisa panggilan dalam batch yang sama **tetap
+dijalankan**; sarannya dikirim sebagai pesan `user` setelah seluruh hasil tool
+batch itu, supaya hasil tool tetap berurutan di belakang pesan assistant.
 
 ### 3.4 Gerbang verifikasi — selesai ditentukan exit code, bukan klaim
 
@@ -195,7 +199,7 @@ pun, lalu menyatakan selesai.
    (`a.allowed`, `commandRisk`), jadi model izin tidak berubah. Exit 0 →
    jawaban diterima. Gagal → outputnya kembali ke model sebagai bukti lewat
    `correction()`, masuk `noteResult` sehingga ledger dan tangga bekerja seperti
-   pada kegagalan lain; kalau terus gagal, tangga yang menghentikan giliran.
+   pada kegagalan lain; kalau terus gagal 3×, jawaban diterima dengan peringatan (§3.8).
    Kalau user menolak izin atau tidak ada `VerifyCmds`, jalur lama
    (`verifyReminder`) tetap ada.
 3. **`auditTodos` (`tools.go`)**: model tetap memiliki daftar `todo`, harness
@@ -237,9 +241,10 @@ yang bertahan lintas giliran dan `/clear`), sebuah mutasi, jenis kegagalan baru
    Pengulangan pada file yang sama menaiki tangga seperti biasa.
 2. **Anggaran tanpa-kemajuan.** `checkProgress` (`RunTurn`, setelah `runCalls`)
    mengukur jendela dalam langkah model: `noProgressSteps` (6) langkah tanpa
-   bukti → `noProgress` mengirim koreksi yang mengubah bentuk tugas
-   (1× sebutkan apa yang kurang dan ambil dalam satu panggilan; 2× wajib
-   `ask_user`; 3× giliran dihentikan). Ini tangga mini tersendiri, **bukan**
+   bukti → `noProgress` mengirim **satu** saran per giliran (sebutkan apa yang
+   kurang dan ambil dalam satu panggilan). Tidak ada paksaan `ask_user` dan
+   tidak ada stop di giliran biasa; peringatan kedua hanya ada di dalam subtask
+   `/task`, di mana subtask dikembalikan ke orkestrator. Ini sinyal tersendiri, **bukan**
    menumpang tangga kegagalan — menumpang berarti me-reset rentetan kegagalan
    yang sedang berjalan, dan itu justru mematikan §3.3.
 3. **Baca sebelum edit kedua.** Setelah `edit_file` **berhasil**, path-nya masuk
@@ -400,7 +405,10 @@ dihentikan di langkah 30.
 *Obat* (`limits.go`), dua lapis:
 
 1. **Tier per nama model** (`limitTiers`, cocok paling spesifik seperti profil):
-   `MaxSteps`, `MaxTokens`, `IdleSteps`, `Extend`. Default tetap harness lama.
+   `MaxTokens`, `IdleSteps`, `Extend`. **`MaxSteps` 0 di semua tier = tanpa
+   batas langkah**: giliran jalan sampai model menjawab atau user menekan
+   Ctrl+C. Batas hanya ada kalau user (`--max-steps`, `LCHAT_MAX_STEPS`) atau
+   profil (`"limits": {"max_steps": N}`) menetapkannya.
    Profil di `models.json` bisa menimpa per kolom lewat `"limits"`; flag/env
    (`--max-steps`, `--max-tokens`, `--extend`) menang atas semuanya. Angka
    `--max-steps` eksplisit adalah janji ke user: tidak diperpanjang kecuali
@@ -412,7 +420,13 @@ dihentikan di langkah 30.
    atau checkpoint baru, dan tidak sedang mengulang kegagalan (`failStreak <
    2`) → `+MaxSteps/2` langkah, paling banyak `Extend` kali. Model yang tersesat
    tidak pernah mendapat ruang; plafon keras tetap ada. Subtask tidak pernah
-   diperpanjang — kehabisan anggaran di sana adalah pemicu split.
+   diperpanjang — kehabisan anggaran di sana adalah pemicu split. Anggaran
+   subtask (`--subtask-steps`) tetap ada, karena itu bagian dari bentuk rencana
+   `/task`, bukan rem untuk giliran biasa.
+3. **Verifier harness tidak memutar tanpa akhir.** Kalau model terus menjawab
+   "selesai" sementara verifier proyek gagal, jawabannya dikembalikan paling
+   banyak `maxVerifyRejects` (3) kali, lalu diterima dengan peringatan ke user
+   ("jawaban model diterima apa adanya"). Dulu ujungnya giliran dihentikan.
 
 Dua perbaikan yang menyertainya:
 
@@ -445,7 +459,41 @@ dibaca di `models.json`. Test: `TestProbeContextSources`,
 Test: `TestLimitsFollowTheModel`, `TestMaxTokensSentAndFitsContext`,
 `TestBudgetGrowsOnlyWhileProgressing` (bukti tiap langkah → bertambah; tanpa
 bukti → tidak; `--max-steps` eksplisit → batas keras),
-`TestCutOffThinkingIsHandedBack`.
+`TestCutOffThinkingIsHandedBack`, `TestNoStepLimitByDefault` (150 langkah tanpa
+bukti tetap jalan, satu saran saja), `TestExplicitMaxStepsStillApplies`.
+
+### 3.9 `--harness minimal` — model yang mampu tidak disela
+
+*Sebab:* semua mekanisme di atas ditakar untuk model kecil yang tersesat. Untuk
+model yang lebih mampu, harness lebih sering menyela daripada membantu: jawaban
+akhir ditolak karena masih ada todo terbuka, edit kedua ditolak karena belum
+dibaca ulang, konteks dibuang saat checkpoint, tiap kegagalan ditempeli
+"sebutkan penyebabnya".
+
+*Obat:* `Config.Harness` (`--harness`, `LCHAT_HARNESS`, `"harness"` di
+`config.json`, `/harness` saat sesi berjalan). `a.minimal()` benar kalau mode
+`minimal` **dan** bukan di dalam subtask `/task` (gerbang verifikasi subtask
+adalah fondasi rencananya). Saat minimal, yang dimatikan:
+
+| Mekanisme | Tempat |
+|---|---|
+| `reflectHint` pada tool gagal | `execTool` |
+| Baca sebelum edit kedua, peringatan osilasi | `execTool` |
+| Tangga kegagalan | `runCalls` |
+| Pengingat todo per batch | `runCalls` |
+| Saran tanpa-kemajuan | `checkProgress` |
+| Checkpoint konteks (milestone dibuang) | `loop` |
+| Centang todo milik harness (`auditTodos`) | `tools.go` |
+| `finishCheck`: balasan identik, pengumuman tanpa aksi, pengingat todo, verifier/pengingat verifikasi | `finishCheck` |
+| Perpanjangan anggaran (batas yang diset jadi batas keras) | `extendBudget` |
+
+Yang tetap: perbaikan tool call (JSON, teks, reasoning), validasi argumen,
+deteksi panggilan identik 3×, balasan kosong (sekali diminta lanjut), balasan
+terpotong batas token, guardrail keamanan dan izin, mode plan beserta
+pertanyaan persetujuannya (`askPlanApproval`), dan ledger di pesan sistem.
+
+Test: `TestMinimalHarnessStaysOut`, `TestMinimalHarnessKeepsPlanApproval`,
+`TestValidHarness`.
 
 ## 4. Invarian yang jangan dilanggar
 
@@ -513,7 +561,7 @@ juga memastikan tiap koreksi berbeda kalimatnya), dan
 `TestInvalidJSONStopsAfterThreeTries` untuk jalur protokol.
 
 Test yang menjaga gerbang verifikasi (§3.4): `TestIsVerifyCmd`,
-`TestHarnessRunsVerifier` (lulus → diterima; gagal → bukti + tangga; tanpa
+`TestHarnessRunsVerifier` (lulus → diterima; gagal → bukti + tangga, paling banyak 3× lalu diterima dengan peringatan; tanpa
 `VerifyCmds` → pengingat lama), `TestTodoCheckmarksAreHarnessOwned`, ditambah
 `TestVerifyReminder` dan `TestTodoReminderAndPlanLine` yang lama dan lulus tanpa
 diubah.

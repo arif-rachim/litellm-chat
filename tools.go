@@ -894,6 +894,9 @@ func runTodo(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 // step). A list that shrinks is announced, because a plan rewritten to fit
 // what got done is exactly the failure this exists to catch.
 func (a *Agent) auditTodos(next []Todo) ([]Todo, string) {
+	if a.minimal() {
+		return next, "" // the model owns its checkmarks
+	}
 	prevDone, prevOpen := map[string]bool{}, map[string]bool{}
 	for _, t := range a.todos {
 		if t.Status == "done" {
