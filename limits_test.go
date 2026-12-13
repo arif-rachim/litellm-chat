@@ -14,10 +14,12 @@ func TestLimitsFollowTheModel(t *testing.T) {
 		model            string
 		steps, tok, idle int
 	}{
-		{"qwen3.5-35b-a3b", 60, 32768, 8},
-		{"qwen/qwen3.5-35b-a3b", 60, 32768, 8},
-		{"qwen3-8b", 40, 32768, 6},
-		{"some-local-7b", 30, 0, 6},
+		// Tanpa batas langkah bawaan untuk model apa pun: 0 = tidak dibatasi.
+		{"qwen3.5-35b-a3b", 0, 32768, 8},
+		{"qwen/qwen3.5-35b-a3b", 0, 32768, 8},
+		{"qwen3-8b", 0, 32768, 6},
+		{"some-local-7b", 0, 0, 6},
+		{"claude-sonnet", 0, 32000, 10},
 	} {
 		a, _, _, _ := newFakeAgent(t)
 		a.cfg.MaxSteps = 0

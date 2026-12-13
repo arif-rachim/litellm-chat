@@ -20,7 +20,9 @@ type turnState struct {
 	lengthNudges   int
 	todoReminded   bool
 	planAsked      bool
+	planApproved   bool // the plan-mode question was just answered yes
 	verifyReminded bool
+	verifyRejects  int // final answers sent back because the verifier failed
 	mutated        []string
 	verifiedAfter  bool // a verification command ran after the last change
 	lastCheckOK    bool
@@ -35,7 +37,6 @@ type turnState struct {
 	failFirst    int // ledger entry where this failure first showed up
 	rungDone     int // highest escalation rung already sent for this failure
 	lastClass    string
-	askDemanded  bool
 	subReminded  bool    // told once that a final answer does not close a subtask
 	intentNudged bool    // told once that announcing a step is not doing it
 	lastText     string  // normalised last text-only reply
@@ -84,6 +85,8 @@ func (st *turnState) newWindow() {
 		handoffs:         st.handoffs,
 		readSeen:         st.readSeen,
 		planAsked:        st.planAsked,
+		verifyRejects:    st.verifyRejects,
+		idleFired:        st.idleFired,
 		lengthNudges:     st.lengthNudges,
 		emptyNudged:      st.emptyNudged,
 		needThink:        true,
@@ -199,33 +202,24 @@ func contentHash(path string) (string, bool) {
 	return hex.EncodeToString(sum[:]), true
 }
 
-// noProgress is the message for a run of steps that brought nothing new. Like
-// the failure ladder it changes the ask each time instead of repeating it.
-func noProgress(nth, idle int, canAsk bool) (screen, msg string, stop bool) {
-	switch {
-	case nth == 1:
+// noProgress is the message for a run of steps that brought nothing new. An
+// ordinary turn only ever gets the first one, as advice; the second exists
+// for a /task subtask, which is handed back to the orchestrator.
+func noProgress(nth, idle int) (screen, msg string, stop bool) {
+	if nth == 1 {
 		return fmt.Sprintf("%d langkah tanpa bukti baru: minta model menyebut apa yang kurang", idle),
 			correction(
 				fmt.Sprintf("%d steps passed without new evidence: no file read for the first time, no change, no new kind of failure, no verification passed.", idle),
 				"Steps that bring nothing new are the search going in circles, whatever they look like.",
 				"Say in one line what you are missing (a file, a fact, a command's output), get it in ONE call, or give your final answer.", ""),
 			false
-	case nth == 2 && canAsk:
-		return "masih tanpa bukti baru: harus bertanya ke user",
-			correction(
-				fmt.Sprintf("Another %d steps without new evidence.", idle),
-				"You are guessing, and guessing costs the user more than asking does.",
-				"Call ask_user now: one line on what is blocking you, and 2-4 concrete options.",
-				`ask_user {"question": "Saya tidak menemukan di mana konfigurasi dibaca. Mana yang benar?", "options": ["config.yaml di root", "environment variable", "Lewati dulu"]}`),
-			false
-	default:
-		return "tanpa bukti baru berulang: giliran dihentikan",
-			correction(
-				"The search is not moving: repeated runs of steps without new evidence.",
-				"Continuing would spend the user's tokens on circles.",
-				"Stop here. Tell the user what you tried and what you would need (a file, a decision, a command output) to get further.", ""),
-			true
 	}
+	return "tanpa bukti baru berulang: subtask dikembalikan",
+		correction(
+			"The search is not moving: repeated runs of steps without new evidence.",
+			"Continuing would spend the user's tokens on circles.",
+			"Stop here. Say what you tried and what you would need (a file, a decision, a command output) to get further.", ""),
+		true
 }
 
 // wantThink decides whether the next request should use thinking. It knows
@@ -515,64 +509,47 @@ func (st *turnState) ledger() string {
 	return b.String()
 }
 
-// escalate returns the harness message for the rung this failure has reached,
-// and whether the turn should stop. Each rung asks for a different kind of
-// step; the same nudge repeated is what a small model learns to ignore.
-func (st *turnState) escalate(canAsk bool) (screen, msg string, stop bool) {
+// escalate returns the harness advice for the rung this failure has reached.
+// Each rung asks for a different kind of step; the same nudge repeated is what
+// a small model learns to ignore. It never stops the turn and never forces
+// ask_user: with no step limit, the user is the one who decides a turn has
+// gone on long enough.
+func (st *turnState) escalate() (screen, msg string) {
 	if st.failStreak < 2 || st.failStreak <= st.rungDone {
-		return "", "", false
+		return "", ""
 	}
 	// A protocol failure (broken JSON, unknown tool, wrong arguments) is the
 	// model failing to speak, not to think: asking it to diagnose its idea
 	// helps nothing, and the tool signature it needs was already sent with the
-	// first correction. Give it one more try, then stop.
+	// first correction. Say it once more, plainly.
 	if isProtocolFailure(st.failSig) {
-		if st.failStreak < 3 {
-			return "", "", false
+		if st.failStreak != 3 {
+			return "", ""
 		}
 		st.rungDone = st.failStreak
-		return fmt.Sprintf("kesalahan format yang sama %dx: giliran dihentikan", st.failStreak),
+		return fmt.Sprintf("kesalahan format yang sama %dx: disarankan berhenti memanggil tool itu", st.failStreak),
 			correction(
 				fmt.Sprintf("You made the same call-format mistake %d times (%s).", st.failStreak, st.failSig),
 				"The tool signature and an example were already sent; repeating the call will not change the result.",
-				"Stop calling tools. Tell the user in plain words what you were trying to do, so they can rephrase the request.", ""),
-			true
+				"Write the call differently (simpler arguments, smaller content), or tell the user in plain words what you were trying to do.", "")
 	}
-	st.rungDone = st.failStreak
 	switch st.failStreak {
 	case 2:
+		st.rungDone = st.failStreak
 		return "kegagalan yang sama 2x: minta diagnosis",
 			correction(
 				"Two attempts now failed the same way: "+st.failSig+".",
 				"Variations of one idea keep hitting the same wall, so the idea is what is wrong, not the wording of the command.",
-				"Before any other tool call, write three short lines: (a) what you expected, (b) what actually happened, (c) which of your assumptions is now proven wrong. Then state ONE new hypothesis and test only that.", ""),
-			false
+				"Before any other tool call, write three short lines: (a) what you expected, (b) what actually happened, (c) which of your assumptions is now proven wrong. Then state ONE new hypothesis and test only that.", "")
 	case 3:
-		return "kegagalan yang sama 3x: paksa ganti jenis langkah",
+		st.rungDone = st.failStreak
+		return "kegagalan yang sama 3x: sarankan ganti jenis langkah",
 			correction(
 				fmt.Sprintf("The same failure (%s) has survived %d attempts, mostly by %s.", st.failSig, st.failStreak, st.lastClass),
 				"You keep working at the same level, so you keep getting the same answer. What is missing is evidence, not another attempt.",
-				"Change the kind of step: "+switchAdvice(st.lastClass)+" Gather that evidence before touching the same thing again.", ""),
-			false
-	case 4:
-		if canAsk {
-			st.askDemanded = true
-			return "kegagalan yang sama 4x: harus bertanya ke user",
-				correction(
-					"Four attempts failed the same way ("+st.failSig+").",
-					"At this point you are guessing, and guessing costs the user more than asking does.",
-					"Call ask_user now. Say in one line what is blocking you, and offer 2-4 concrete options (for example: a different approach, a file you may be missing, or a decision only the user can make).", `ask_user {"question": "Test masih gagal di modul auth. Mana yang benar?", "options": ["Token dibuat di server", "Token dibuat di client", "Lewati dulu, kerjakan bagian lain"]}`),
-				false
-		}
-		fallthrough
-	default:
-		return fmt.Sprintf("kegagalan yang sama %dx: giliran dihentikan", st.failStreak),
-			correction(
-				"The same failure repeated "+fmt.Sprint(st.failStreak)+" times and the approach is not converging.",
-				"Continuing would burn the user's tokens on the same wall.",
-				"Stop here. Tell the user in a few lines: what you tried, what the failure was, and what you would need (a file, a decision, a command output) to get further.", ""),
-			true
+				"Change the kind of step: "+switchAdvice(st.lastClass)+" Gather that evidence before touching the same thing again. If it is genuinely the user's decision, ask_user.", "")
 	}
+	return "", ""
 }
 
 // isProtocolFailure reports whether the signature is about how the call was

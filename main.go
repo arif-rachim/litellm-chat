@@ -112,6 +112,7 @@ func baseConfig() *Config {
 		MaxTokens:    envInt("LCHAT_MAX_TOKENS", 0),
 		Think:        "auto",
 		Mode:         envOr("LCHAT_MODE", "ask"),
+		Harness:      envOr("LCHAT_HARNESS", firstNonEmpty(configFile.Harness, "full")),
 		PlannerModel: envOr("LCHAT_PLANNER_MODEL", configFile.PlannerModel),
 		SubSteps:     envInt("LCHAT_SUBTASK_STEPS", 8),
 		LogDir:       logDir(),
@@ -146,6 +147,7 @@ Pakai:
 Env: LCHAT_BASE_URL, LCHAT_API_KEY, LCHAT_MODEL, LCHAT_CTX, LCHAT_TOOL_MAX,
      LCHAT_TEMPERATURE, LCHAT_MODELS (file profil, default ~/.config/lchat/models.json)
      LCHAT_PLANNER_MODEL (model penyusun rencana /task; kosong = model utama), LCHAT_SUBTASK_STEPS
+     LCHAT_MAX_STEPS (0 = tanpa batas), LCHAT_HARNESS (full | minimal)
      LCHAT_LOG=off mematikan log sesi; LCHAT_LOG_DIR memindahkannya (default ~/.local/state/lchat/sessions)
      Tanpa LCHAT_BASE_URL/LCHAT_API_KEY tapi ada OPENROUTER_API_KEY: langsung ke OpenRouter.
      Semua variabel ini juga dibaca dari ./.env, .env di samping binary lchat,
@@ -169,7 +171,8 @@ func main() {
 	var images []string
 	fs.Func("i", "lampirkan gambar (boleh diulang)", func(v string) error { images = append(images, v); return nil })
 	fs.BoolVar(&cfg.Yolo, "yolo", false, "jalankan tool tanpa minta izin")
-	fs.IntVar(&cfg.MaxSteps, "max-steps", cfg.MaxSteps, "batas langkah per giliran (0 = dari limits model; angka eksplisit tidak diperpanjang otomatis)")
+	fs.IntVar(&cfg.MaxSteps, "max-steps", cfg.MaxSteps, "batas langkah per giliran (0 = tanpa batas, kecuali profil model menetapkannya; angka eksplisit tidak diperpanjang otomatis)")
+	fs.StringVar(&cfg.Harness, "harness", cfg.Harness, "seberapa banyak harness menyela model: full | minimal")
 	fs.IntVar(&cfg.MaxTokens, "max-tokens", cfg.MaxTokens, "batas token output per balasan, reasoning termasuk (0 = dari limits model)")
 	fs.IntVar(&cfg.Extend, "extend", cfg.Extend, "berapa kali anggaran langkah boleh bertambah selama model maju (0 = dari limits model, -1 = tidak pernah)")
 	fs.StringVar(&cfg.PlannerModel, "planner-model", cfg.PlannerModel, "model penyusun rencana untuk /task (kosong = model utama)")
@@ -196,6 +199,10 @@ func main() {
 	case "auto", "on", "off":
 	default:
 		fmt.Fprintln(os.Stderr, "--think harus auto, on, atau off")
+		os.Exit(2)
+	}
+	if !validHarness(cfg.Harness) {
+		fmt.Fprintln(os.Stderr, "--harness harus full atau minimal")
 		os.Exit(2)
 	}
 	switch cfg.Mode {
@@ -494,6 +501,7 @@ var slashCmds = []Completion{
 	{"/task", "<permintaan>", "pecah tugas besar jadi subtask terverifikasi, kerjakan satu per satu"},
 	{"/mode", "[nama]", "plan | ask | auto (atau tekan Tab saat mengetik)"},
 	{"/think", "[mode]", "auto | on | off"},
+	{"/harness", "[mode]", "full | minimal: seberapa banyak harness menyela model"},
 	{"/img", "<path>", "lampirkan gambar ke pesan berikutnya"},
 	{"/paste", "", "ambil gambar dari clipboard (sama dengan Ctrl+V)"},
 	{"/profile", "", "tampilkan profil model aktif (JSON)"},
@@ -635,6 +643,13 @@ func command(a *Agent, in *input, input string, sigs chan os.Signal) (quit bool)
 			a.cfg.Think = f[1]
 		}
 		a.ui.Info("thinking: " + a.cfg.Think + " (control model: " + a.profile.Thinking.Control + ")")
+	case "/harness":
+		if len(f) > 1 && validHarness(f[1]) {
+			a.cfg.Harness = f[1]
+		} else if len(f) > 1 {
+			a.ui.Warn("pakai: /harness full | minimal")
+		}
+		a.ui.Info("harness: " + harnessLabel(a.cfg.Harness))
 	case "/env":
 		a.ui.Info(a.env.Block())
 	default:

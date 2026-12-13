@@ -22,6 +22,7 @@ type ConfigFile struct {
 	Model   string `json:"model,omitempty"`
 
 	PlannerModel string `json:"planner_model,omitempty"` // /task: kosong = model utama
+	Harness      string `json:"harness,omitempty"`       // full | minimal
 }
 
 func configPath() string {

@@ -18,11 +18,12 @@ type Config struct {
 	Ctx                    int // 0 = from profile
 	ToolMax                int
 	Temperature            *float64
-	MaxSteps               int    // 0 = from the model's limits
+	MaxSteps               int    // 0 = from the model's limits (none by default: no step limit)
 	MaxTokens              int    // 0 = from the model's limits
 	Extend                 int    // 0 = from the model's limits; <0 = never extend
 	Think                  string // auto | on | off
 	Mode                   string // plan | ask | auto
+	Harness                string // full | minimal: how much the harness steers an ordinary turn
 	Yolo, CheckTS          bool
 	Raw, Verbose           bool
 	QuietThink             bool
@@ -218,7 +219,7 @@ func errString(err error) string {
 func (a *Agent) loop(ctx context.Context, st *turnState, maxSteps int) (loopOutcome, error) {
 	known := func(n string) bool { return toolByName(normalizeToolName(n)) != nil }
 	for st.step = 0; ; st.step++ {
-		if st.step >= maxSteps && !a.extendBudget(st, &maxSteps) {
+		if maxSteps > 0 && st.step >= maxSteps && !a.extendBudget(st, &maxSteps) {
 			break
 		}
 		a.fitContext()
@@ -312,7 +313,11 @@ func (a *Agent) loop(ctx context.Context, st *turnState, maxSteps int) (loopOutc
 			return outStopped, nil
 		}
 		if len(st.milestone) > 0 {
-			a.checkpoint(st)
+			if a.minimal() {
+				st.milestone = nil
+			} else {
+				a.checkpoint(st)
+			}
 		}
 		if stop := a.checkProgress(st); stop {
 			if a.sub != nil && a.sub.want != subNone {
@@ -371,6 +376,12 @@ func (a *Agent) finishCheck(ctx context.Context, st *turnState, content string) 
 		}
 		return true
 	}
+	if a.minimal() {
+		// The model decides when it is done. Only plan mode still asks the
+		// user, because that question is the user's, not the harness's.
+		a.askPlanApproval(ctx, st)
+		return !st.planApproved
+	}
 	// The same sentence twice with no tool call is a stall, whatever it says.
 	// A live session had "Mari saya lihat struktur folder game" three times in
 	// a row, thinking off, until every one-shot nudge was spent and the third
@@ -410,9 +421,9 @@ func (a *Agent) finishCheck(ctx context.Context, st *turnState, content string) 
 		// The gate: when the project has a verification command, the harness
 		// runs it itself instead of asking the model to. A final answer is
 		// accepted on exit 0; a failure goes back as evidence.
-		switch ran, ok, stop := a.runVerifier(ctx, st); {
-		case stop:
-			a.ui.Error("verifikasi terus gagal: giliran dihentikan, beri instruksi yang lebih spesifik")
+		switch ran, ok, giveUp := a.runVerifier(ctx, st); {
+		case giveUp:
+			a.ui.Warn("verifikasi masih gagal setelah beberapa kali; jawaban model diterima apa adanya, periksa hasilnya")
 			return true
 		case ran && !ok:
 			return false
@@ -428,19 +439,28 @@ func (a *Agent) finishCheck(ctx context.Context, st *turnState, content string) 
 			return false
 		}
 	}
-	if a.cfg.Mode == "plan" && !st.planAsked && a.ask != nil {
-		st.planAsked = true
-		ans, err := a.ask(ctx, "  jalankan rencana ini? [y=ya, mode auto-edit / t=tetap plan] ")
-		if err == nil && ans == "y" {
-			a.cfg.Mode = "auto"
-			a.ui.Info("mode: auto-edit (rencana disetujui)")
-			a.msgs = append(a.msgs, Message{Role: "user", Content: "[harness] The user approved the plan. Plan mode is off: carry it out step by step, then verify."})
-			st.needThink = true
-			return false
-		}
-		a.ui.Info("tetap di mode plan")
+	a.askPlanApproval(ctx, st)
+	return !st.planApproved
+}
+
+// askPlanApproval is plan mode's question at the end of a turn: run the plan
+// now? A yes switches to auto-edit and keeps the turn going.
+func (a *Agent) askPlanApproval(ctx context.Context, st *turnState) {
+	st.planApproved = false
+	if a.cfg.Mode != "plan" || st.planAsked || a.ask == nil {
+		return
 	}
-	return true
+	st.planAsked = true
+	ans, err := a.ask(ctx, "  jalankan rencana ini? [y=ya, mode auto-edit / t=tetap plan] ")
+	if err == nil && ans == "y" {
+		a.cfg.Mode = "auto"
+		a.ui.Info("mode: auto-edit (rencana disetujui)")
+		a.msgs = append(a.msgs, Message{Role: "user", Content: "[harness] The user approved the plan. Plan mode is off: carry it out step by step, then verify."})
+		st.needThink = true
+		st.planApproved = true
+		return
+	}
+	a.ui.Info("tetap di mode plan")
 }
 
 // checkpoint compacts the context after a verified milestone: the turn's
@@ -476,21 +496,27 @@ func (a *Agent) checkProgress(st *turnState) (stop bool) {
 		st.evidenceAt, st.hasEvidence = st.step, true
 		return false
 	}
+	if a.minimal() {
+		return false
+	}
 	idle := a.limits().IdleSteps
 	if st.step-st.progressAt < idle {
 		return false
 	}
 	st.progressAt = st.step
+	if a.sub == nil && st.idleFired > 0 {
+		// An ordinary turn gets the hint once. It is advice, never a stop:
+		// the user decides when a turn has gone on long enough (Ctrl+C).
+		return false
+	}
 	st.idleFired++
 	st.needThink = true
-	screen, msg, stop := noProgress(st.idleFired, idle, a.askLine != nil && a.sub == nil)
+	screen, msg, stop := noProgress(st.idleFired, idle)
 	if a.sub != nil && st.idleFired >= 2 && a.sub.want == subNone {
+		// Inside /task the orchestrator owns the next move: hand it back.
 		a.sub.want, a.sub.reason, stop = subBlocked, fmt.Sprintf("no new evidence for %d steps", 2*idle), true
 	}
 	a.harness(screen, msg)
-	if stop {
-		a.ui.Error("tidak ada kemajuan: giliran dihentikan, beri instruksi yang lebih spesifik")
-	}
 	return stop
 }
 
@@ -511,9 +537,11 @@ func pickVerifier(cmds []string) string {
 // runVerifier is the harness running the project's verification itself, when
 // the model claims to be done without having verified. It goes through the
 // same permission gate as a bash call by the model, and its result enters the
-// ledger and the ladder like any other failure. ran is false when there was
-// nothing to run or the user declined; stop is the ladder's top.
-func (a *Agent) runVerifier(ctx context.Context, st *turnState) (ran, ok, stop bool) {
+// ledger like any other failure. ran is false when there was nothing to run
+// or the user declined; giveUp means it failed maxVerifyRejects times at the
+// end of this turn, so the answer is let through with a warning instead of
+// sending the model round the same loop for ever.
+func (a *Agent) runVerifier(ctx context.Context, st *turnState) (ran, ok, giveUp bool) {
 	cmd := pickVerifier(a.env.VerifyCmds)
 	if cmd == "" {
 		return false, false, false
@@ -533,6 +561,10 @@ func (a *Agent) runVerifier(ctx context.Context, st *turnState) (ran, ok, stop b
 		a.ui.Info("verifikasi lulus, jawaban diterima")
 		return true, true, false
 	}
+	st.verifyRejects++
+	if st.verifyRejects > maxVerifyRejects {
+		return true, false, true
+	}
 	st.needThink = true
 	msg := correction(
 		"You said the work was done, but the project's verification fails: `"+cmd+"` exited non-zero.",
@@ -540,13 +572,16 @@ func (a *Agent) runVerifier(ctx context.Context, st *turnState) (ran, ok, stop b
 		"Read the failure below, fix its cause, run `"+cmd+"` yourself, then answer.", "") +
 		"\n\n" + truncate(res.Output, 3000)
 	screen := "verifikasi harness gagal, hasilnya dikirim ke model"
-	if s, m, top := st.escalate(a.askLine != nil); m != "" {
+	if s, m := st.escalate(); m != "" {
 		screen, msg = s, msg+"\n\n"+m
-		stop = top
 	}
 	a.harness(screen, msg)
-	return true, false, stop
+	return true, false, false
 }
+
+// maxVerifyRejects is how many times the harness sends a final answer back
+// because the project's verification fails, before it lets the answer through.
+const maxVerifyRejects = 3
 
 func (a *Agent) call(ctx context.Context, think bool, st *turnState) (*Response, error) {
 	body := map[string]any{"model": a.model, "tools": toolSchemas(a.sub != nil)}
@@ -649,6 +684,7 @@ func modeNote(mode string) string {
 }
 
 func (a *Agent) runCalls(ctx context.Context, calls []ToolCall, st *turnState) (stop bool) {
+	var noteScreen, note string // the ladder's advice, sent after the whole batch
 	for i, c := range calls {
 		if ctx.Err() != nil {
 			for _, rest := range calls[i:] {
@@ -689,22 +725,22 @@ func (a *Agent) runCalls(ctx context.Context, calls []ToolCall, st *turnState) (
 				return true
 			}
 		}
-		if screen, msg, stop := st.escalate(a.askLine != nil && a.sub == nil); msg != "" {
-			for _, rest := range calls[i+1:] {
-				a.msgs = append(a.msgs, Message{Role: "tool", ToolCallID: rest.ID, Content: "Skipped: the harness interrupted this batch.", summary: rest.Function.Name})
-			}
-			a.harness(screen, msg)
-			if stop {
-				a.ui.Error("pencarian tidak konvergen: giliran dihentikan, beri instruksi yang lebih spesifik")
-				return true
-			}
+		if a.minimal() {
+			continue
+		}
+		if screen, msg := st.escalate(); msg != "" {
+			// Advice, not a stop: the rest of the batch still runs, and the
+			// note follows the tool results so they stay contiguous.
+			noteScreen, note = screen, msg
 			st.needThink = true
-			return false
 		}
 	}
-	if len(a.todos) > 0 {
+	if len(a.todos) > 0 && !a.minimal() {
 		last := &a.msgs[len(a.msgs)-1]
 		last.Content += "\n\n" + todoReminderLine(a.todos)
+	}
+	if note != "" {
+		a.harness(noteScreen, note)
 	}
 	return false
 }
@@ -802,7 +838,7 @@ func (a *Agent) execTool(ctx context.Context, c ToolCall, st *turnState) ToolRes
 
 	if name == "edit_file" || name == "write_file" {
 		p := a.resolve(str(args, "path"))
-		if name == "edit_file" && st.unread[p] {
+		if name == "edit_file" && st.unread[p] && !a.minimal() {
 			rel := a.rel(p)
 			return a.invalid("edit_unread:"+rel, rel+": diedit lagi tanpa dibaca ulang", correction(
 				"You already edited "+rel+" and have not read it since.",
@@ -854,7 +890,7 @@ func (a *Agent) execTool(ctx context.Context, c ToolCall, st *turnState) ToolRes
 		if name == "edit_file" {
 			st.noteEdited(res.Mutated)
 		}
-		if st.seenContent(res.Mutated) {
+		if st.seenContent(res.Mutated) && !a.minimal() {
 			rel := a.rel(res.Mutated)
 			res.Failed, res.ErrKey = true, "oscillation: "+rel+" is back to content it already had"
 			res.Status += " · kembali ke isi sebelumnya"
@@ -874,7 +910,7 @@ func (a *Agent) execTool(ctx context.Context, c ToolCall, st *turnState) ToolRes
 			st.verifyCmd = str(args, "command")
 		}
 	}
-	if res.Failed && !res.Invalid {
+	if res.Failed && !res.Invalid && !a.minimal() {
 		res.Output += "\n\n" + reflectHint
 	}
 	return res

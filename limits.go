@@ -16,7 +16,7 @@ import (
 // while the model keeps producing evidence (see extendBudget): a capable
 // model earns the room, a lost one never gets it.
 type Limits struct {
-	MaxSteps  int `json:"max_steps,omitempty"`  // steps per turn before the budget is checked
+	MaxSteps  int `json:"max_steps,omitempty"`  // steps per turn before the budget is checked; 0 = no limit
 	MaxTokens int `json:"max_tokens,omitempty"` // output tokens per reply, reasoning included; 0 = server default
 	IdleSteps int `json:"idle_steps,omitempty"` // steps without new evidence before the harness says so
 	Extend    int `json:"extend,omitempty"`     // how often the step budget may grow while progress continues
@@ -33,19 +33,20 @@ type limitTier struct {
 // counts against them: left to a server default, a long think is cut off
 // before the model gets to act.
 var limitTiers = []limitTier{
-	{"small", "*", Limits{MaxSteps: 30, IdleSteps: 6, Extend: 1}},
-	{"qwen3", "*qwen3*", Limits{MaxSteps: 40, MaxTokens: 32768, IdleSteps: 6, Extend: 1}},
-	// Qwen3.5 (35B-A3B and up) keeps a multi-step plan far better than
-	// Qwen3: more room per turn, but the same guards.
-	{"qwen3.5", "*qwen3.5*", Limits{MaxSteps: 60, MaxTokens: 32768, IdleSteps: 8, Extend: 2}},
-	{"qwen3.6", "*qwen3.6*", Limits{MaxSteps: 60, MaxTokens: 32768, IdleSteps: 8, Extend: 2}},
-	// Frontier-class models: the leash is loose, the guards still catch loops.
-	{"large", "*claude*", Limits{MaxSteps: 100, MaxTokens: 32000, IdleSteps: 10, Extend: 3}},
-	{"large", "*gpt-5*", Limits{MaxSteps: 100, IdleSteps: 10, Extend: 3}},
-	{"large", "*deepseek*", Limits{MaxSteps: 80, IdleSteps: 10, Extend: 3}},
-	{"large", "*kimi-k2*", Limits{MaxSteps: 80, IdleSteps: 10, Extend: 3}},
-	{"large", "*glm-4.6*", Limits{MaxSteps: 80, IdleSteps: 10, Extend: 3}},
-	{"large", "*qwen3-coder-480b*", Limits{MaxSteps: 80, MaxTokens: 32768, IdleSteps: 10, Extend: 3}},
+	// MaxSteps is 0 everywhere: a turn has no step limit unless the user
+	// (--max-steps) or a model's profile sets one. Ctrl+C is the brake. The
+	// tiers still differ in output tokens and in how long a model may go
+	// without new evidence before the harness says so once.
+	{"small", "*", Limits{IdleSteps: 6, Extend: 1}},
+	{"qwen3", "*qwen3*", Limits{MaxTokens: 32768, IdleSteps: 6, Extend: 1}},
+	{"qwen3.5", "*qwen3.5*", Limits{MaxTokens: 32768, IdleSteps: 8, Extend: 2}},
+	{"qwen3.6", "*qwen3.6*", Limits{MaxTokens: 32768, IdleSteps: 8, Extend: 2}},
+	{"large", "*claude*", Limits{MaxTokens: 32000, IdleSteps: 10, Extend: 3}},
+	{"large", "*gpt-5*", Limits{IdleSteps: 10, Extend: 3}},
+	{"large", "*deepseek*", Limits{IdleSteps: 10, Extend: 3}},
+	{"large", "*kimi-k2*", Limits{IdleSteps: 10, Extend: 3}},
+	{"large", "*glm-4.6*", Limits{IdleSteps: 10, Extend: 3}},
+	{"large", "*qwen3-coder-480b*", Limits{MaxTokens: 32768, IdleSteps: 10, Extend: 3}},
 }
 
 // tierFor returns the built-in limits for a model name.
@@ -81,8 +82,8 @@ func (a *Agent) limits() Limits {
 	if a.cfg.Extend != 0 {
 		l.Extend = max(a.cfg.Extend, 0)
 	}
-	if l.MaxSteps <= 0 {
-		l.MaxSteps = 30
+	if l.MaxSteps < 0 {
+		l.MaxSteps = 0
 	}
 	if l.IdleSteps <= 0 {
 		l.IdleSteps = noProgressSteps
@@ -117,8 +118,33 @@ func (a *Agent) describeLimits() string {
 	if l.MaxTokens > 0 {
 		tok = fmt.Sprintf("%dk", l.MaxTokens/1024)
 	}
-	return fmt.Sprintf("batas: %d langkah (+%d× kalau maju), output %s, %d langkah tanpa bukti · %s",
-		l.MaxSteps, l.Extend, tok, l.IdleSteps, src)
+	steps := "tanpa batas langkah"
+	if l.MaxSteps > 0 {
+		steps = fmt.Sprintf("%d langkah (+%d× kalau maju)", l.MaxSteps, l.Extend)
+	}
+	idle := fmt.Sprintf(", %d langkah tanpa bukti", l.IdleSteps)
+	if a.cfg.Harness == "minimal" {
+		idle = ""
+	}
+	return fmt.Sprintf("batas: %s, output %s%s · %s · harness %s", steps, tok, idle, src, a.cfg.Harness)
+}
+
+// minimal reports whether the harness stays out of the model's way in this
+// turn: no nudges, reminders, rejected answers or context checkpoints.
+// Protocol repair, safety guards and plan mode still apply. A /task subtask
+// always runs with the full harness: its verify gate is what the plan is
+// built on.
+func (a *Agent) minimal() bool {
+	return a.cfg.Harness == "minimal" && a.sub == nil
+}
+
+func validHarness(h string) bool { return h == "full" || h == "minimal" }
+
+func harnessLabel(h string) string {
+	if h == "minimal" {
+		return "minimal · model tidak disela: tanpa pengingat, tanpa penolakan jawaban, tanpa checkpoint"
+	}
+	return "full · pengingat todo/verifikasi, deteksi tanpa-kemajuan, tangga kegagalan, checkpoint"
 }
 
 // maxOutput is the max_tokens to send with this request: the limit, shrunk
@@ -147,6 +173,9 @@ func (a *Agent) maxOutput(msgs []Message) int {
 // and running out of it is what triggers a split.
 func (a *Agent) extendBudget(st *turnState, maxSteps *int) bool {
 	l := a.limits()
+	if a.minimal() {
+		return false // minimal does not judge progress, so a set limit is a hard one
+	}
 	if a.sub != nil || st.extended >= l.Extend {
 		return false
 	}
