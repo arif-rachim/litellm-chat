@@ -430,3 +430,94 @@ func TestVerifiedSubtaskClosesOnBudget(t *testing.T) {
 		t.Fatalf("akhir task: %d pesan", len(a.msgs))
 	}
 }
+
+// --- Temuan uji v0.4.0 (CLI calc, qwen3.5-397b): tanpa batas langkah per
+// giliran (MaxSteps 0, bawaan) batas total /task jadi 0, sehingga tugas
+// berhenti setelah subtask pertama yang memakai langkah; dan subtask yang
+// kehabisan anggaran tepat setelah perbaikan terakhir tidak pernah dicek.
+
+func TestTaskRunsWithoutStepLimit(t *testing.T) {
+	a, f, _, screen := newFakeAgent(t,
+		textReply(twoStepPlan),
+		toolReply("write_file", `{"path": "config.yaml", "content": "a: 1"}`),
+		toolReply("bash", `{"command": "test -f config.yaml"}`),
+		toolReply("subtask_done", `{"summary": "config written"}`),
+		toolReply("write_file", `{"path": "marker.txt", "content": "m"}`),
+		toolReply("bash", `{"command": "test -f marker.txt"}`),
+		toolReply("subtask_done", `{"summary": "marker written"}`),
+		textReply("Dua subtask selesai."),
+	)
+	a.cfg.MaxSteps, a.cfg.SubSteps = 0, 8
+	if n := a.limits().MaxSteps; n != 0 {
+		t.Fatalf("tes ini butuh MaxSteps 0, dapat %d", n)
+	}
+	if err := a.RunTask(context.Background(), "buat config dan marker"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(screen.String(), "anggaran langkah total habis") {
+		t.Fatalf("tanpa batas langkah, /task tidak boleh berhenti setelah subtask pertama:\n%s", screen)
+	}
+	if len(f.reqs) != 8 {
+		t.Fatalf("permintaan = %d, mau 8", len(f.reqs))
+	}
+	// Subtask 1 tahu apa yang menjadi bagian subtask berikutnya.
+	if user := content(msgsOf(f.reqs[1])[1]); !strings.Contains(user, "Later subtasks, not yours to do now: Write marker.txt") {
+		t.Fatalf("pesan subtask 1 harus menyebut subtask berikutnya:\n%s", user)
+	}
+	if user := content(msgsOf(f.reqs[4])[1]); strings.Contains(user, "Later subtasks") {
+		t.Fatalf("subtask terakhir tidak punya subtask berikutnya:\n%s", user)
+	}
+}
+
+func TestTaskStepCap(t *testing.T) {
+	a, _, _, _ := newFakeAgent(t)
+	a.cfg.SubSteps = 8
+	p := &TaskPlan{planned: 3}
+	a.cfg.MaxSteps = 0
+	if got := a.taskStepCap(p); got != 96 {
+		t.Fatalf("tanpa batas: cap = %d, mau 96", got)
+	}
+	a.cfg.MaxSteps = 12
+	if got := a.taskStepCap(p); got != 36 {
+		t.Fatalf("dengan batas 12: cap = %d, mau 36", got)
+	}
+}
+
+func TestFinalVerifyWhenBudgetEndsOnAChange(t *testing.T) {
+	a, f, _, screen := newFakeAgent(t,
+		textReply(`{"mode": "plan", "subtasks": [{"title": "Write m.txt", "verify": "test -f m.txt"}]}`),
+		toolReply("bash", `{"command": "echo cek"}`),
+		toolReply("write_file", `{"path": "m.txt", "content": "m"}`), // anggaran (2) habis, belum dicek
+		textReply("Selesai."),
+	)
+	a.cfg.SubSteps = 2
+	if err := a.RunTask(context.Background(), "buat m.txt"); err != nil {
+		t.Fatal(err)
+	}
+	out := screen.String()
+	if !strings.Contains(out, "harness menjalankan verifikasinya sekali") || !strings.Contains(out, "ditutup oleh harness") {
+		t.Fatalf("perubahan terakhir harus dicek harness lalu subtask ditutup:\n%s", out)
+	}
+	if strings.Contains(out, "dipecah") || len(f.reqs) != 4 {
+		t.Fatalf("tidak boleh ada pemecahan (permintaan %d):\n%s", len(f.reqs), out)
+	}
+}
+
+func TestFinalVerifyFailureStillFails(t *testing.T) {
+	a, _, _, screen := newFakeAgent(t,
+		textReply(`{"mode": "plan", "subtasks": [{"title": "Write m.txt", "verify": "test -f m.txt"}]}`),
+		toolReply("bash", `{"command": "echo cek"}`),
+		toolReply("write_file", `{"path": "salah.txt", "content": "x"}`), // anggaran habis, verifier tetap merah
+		textReply(`bukan rencana`),                                       // pemecahan gagal dua kali: laporan
+		textReply(`bukan rencana`),
+		textReply("Belum selesai."),
+	)
+	a.cfg.SubSteps = 2
+	if err := a.RunTask(context.Background(), "buat m.txt"); err != nil {
+		t.Fatal(err)
+	}
+	out := screen.String()
+	if !strings.Contains(out, "harness menjalankan verifikasinya sekali") || !strings.Contains(out, "kehabisan 2 langkah") || strings.Contains(out, "ditutup oleh harness") {
+		t.Fatalf("verifier merah setelah anggaran habis tetap kegagalan subtask:\n%s", out)
+	}
+}

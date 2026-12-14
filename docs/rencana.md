@@ -181,7 +181,8 @@ model kecil atau menambah tangga.
   `cat`, `ls`, verifier yang tidak bisa gagal).
 - Konteks bersih per subtask: `a.msgs = {system + taskBlock, subtaskBlock}`.
 - Batas keras: `maxSubtasks = 8`, `maxSplits = 3`, plafon langkah total
-  `MaxSteps*3`. **Dua subtask beruntun kehabisan anggaran → rencana dibuang**,
+  `MaxSteps*3` (tanpa batas per giliran, yang kini bawaan: `4 × SubSteps ×
+  jumlah subtask rencana awal`, minimal 3; lihat `taskStepCap`). **Dua subtask beruntun kehabisan anggaran → rencana dibuang**,
   jatuh ke satu `RunTurn` biasa dengan catatan apa yang sudah dikerjakan.
 - `finishTask` menulis ulang `a.msgs` menjadi satu giliran sintetis bersih,
   agar pesan lanjutan user mendarat di konteks yang tahu permintaan aslinya.

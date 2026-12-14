@@ -513,9 +513,14 @@ membuat satu langkah gagal tanpa alasan.
 | Shell yang benar di Windows | `shell.go` | `bash` di PATH Windows sering launcher WSL di System32, yang menjalankan perintah di dalam Linux. lchat mencari Git Bash lewat `git` dan folder instalasi biasa, lalu PowerShell. `<env>` menyebut shell-nya, dan error "not recognized" diberi petunjuk. |
 | Profil Qwen4 | `profile.go`, `limits.go` | Qwen4 mematikan thinking dengan `reasoning_effort: "none"` di level atas, bukan `enable_thinking`. `lchat probe` kini juga mencoba cara ini. |
 | Probe gagal tidak disimpan | `probeFailed` (`profile.go`) | Kalau semua permintaan probe error (misalnya 401 karena key salah), hasilnya dulu tetap disimpan dengan `thinking: none` dan menimpa profil bawaan. Sekarang probe berhenti, menyebut alasannya (key ditolak dibedakan), dan tidak menyimpan apa pun. |
+| Plafon langkah `/task` tanpa batas per giliran | `taskStepCap` (`subtask.go`) | Plafon total dulu `MaxSteps*3`. Sejak `MaxSteps` bawaan 0 (tanpa batas), plafonnya 0, jadi `/task` berhenti dengan "anggaran langkah total habis" setelah subtask pertama yang memakai langkah. Tanpa batas per giliran, plafonnya kini `4 × SubSteps × subtask rencana awal`. |
+| Cek terakhir saat anggaran subtask habis | `finalVerify` (`subtask.go`) | Kalau langkah terakhir subtask adalah perubahan yang belum dicek, harness menjalankan verifier sekali sebelum menyebut subtask gagal. Perbaikan di langkah terakhir tetap dihitung. |
+| Subtask tahu bagian subtask lain | `subtaskBlock` (`plan.go`) | Pesan subtask menyebut judul subtask berikutnya, supaya model tidak menulis test (atau bagian lain) yang sudah dijadwalkan untuk subtask sesudahnya lalu menghabiskan anggaran untuk itu. |
 | Key diperiksa di `/config` | `keycheck.go`, wizard | OpenRouter menyajikan daftar model tanpa key, jadi key salah baru ketahuan di request chat pertama. Wizard kini memanggil `GET /api/v1/key` (OpenRouter) atau memakai `/models` yang butuh key (LiteLLM). Kalau ditolak, wizard minta key lain; jawaban kosong membatalkan tanpa menyimpan. |
 
-Test: `TestProbeAuthFailureSavesNothing`, `TestProbeAllFailSavesNothing`,
+Test: `TestTaskRunsWithoutStepLimit`, `TestTaskStepCap`,
+`TestFinalVerifyWhenBudgetEndsOnAChange`, `TestFinalVerifyFailureStillFails`,
+`TestProbeAuthFailureSavesNothing`, `TestProbeAllFailSavesNothing`,
 `TestCheckKey`, `TestConfigWizardRejectedKey`, `TestRetryTransientFailures`, `TestNoRetryOnClientError`,
 `TestRetryGivesUpAndHonoursRetryAfter`, `TestRetryStopsOnCancel`,
 `TestOverflowLimit`, `TestOverflowShrinksWindowAndRetries`,
