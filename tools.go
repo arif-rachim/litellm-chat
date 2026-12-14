@@ -105,11 +105,12 @@ var tools = []*Tool{
 	},
 	{
 		Name: "edit_file",
-		Desc: "Replace one exact occurrence of old_string with new_string in a file. old_string must match the file exactly (including indentation) and be unique; include surrounding lines to make it unique.",
+		Desc: "Replace one exact occurrence of old_string with new_string in a file. old_string should match the file exactly (including indentation) and be unique; include surrounding lines to make it unique. Set replace_all to change every occurrence (e.g. renaming a variable).",
 		Params: []Param{
 			{Name: "path", Type: "string", Desc: "File path"},
 			{Name: "old_string", Type: "string", Desc: "Exact text to replace"},
 			{Name: "new_string", Type: "string", Desc: "Replacement text"},
+			{Name: "replace_all", Type: "boolean", Desc: "Replace every occurrence instead of exactly one (default false)"},
 		},
 		Required: []string{"path", "old_string", "new_string"},
 		Example:  `{"path": "src/math.js", "old_string": "return a - b;", "new_string": "return a + b;"}`,
@@ -310,6 +311,23 @@ func validateArgs(t *Tool, in map[string]any) (map[string]any, string) {
 				delete(args, k)
 			default:
 				problems = append(problems, fmt.Sprintf("%s must be an integer", k))
+			}
+		case "boolean":
+			switch x := v.(type) {
+			case bool:
+			case string:
+				b, err := strconv.ParseBool(strings.TrimSpace(x))
+				if err != nil {
+					problems = append(problems, fmt.Sprintf("%s must be true or false, got %q", k, x))
+					continue
+				}
+				args[k] = b
+			case float64:
+				args[k] = x != 0
+			case nil:
+				delete(args, k)
+			default:
+				problems = append(problems, fmt.Sprintf("%s must be true or false", k))
 			}
 		case "array":
 			if s, ok := v.(string); ok {
@@ -671,11 +689,18 @@ func runWrite(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 func runEdit(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 	path := a.resolve(str(args, "path"))
 	oldS, newS := str(args, "old_string"), str(args, "new_string")
+	all, _ := args["replace_all"].(bool)
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return a.fileError("edit_file", path, err)
 	}
 	content := string(b)
+	crlf := crlfFile(content)
+	if crlf {
+		content = strings.ReplaceAll(content, "\r\n", "\n")
+		oldS = strings.ReplaceAll(oldS, "\r\n", "\n")
+		newS = strings.ReplaceAll(newS, "\r\n", "\n")
+	}
 	if oldS == "" {
 		return ToolResult{Invalid: true, ErrKey: "edit_empty", Status: "old_string kosong",
 			Output: correction("edit_file: old_string is empty.", "edit_file replaces existing text; it needs the exact text to replace.",
@@ -687,25 +712,59 @@ func runEdit(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 	}
 	count := strings.Count(content, oldS)
 	rel := a.rel(path)
+	var updated, tier string
+	at := strings.Index(content, oldS)
 	switch {
-	case count == 0:
-		snippet, why := nearestSnippet(content, oldS)
-		return ToolResult{Invalid: true, ErrKey: "edit_nomatch:" + rel, Status: "old_string tidak ditemukan",
-			Output: correction("edit_file: old_string was not found in "+rel+".", why,
-				"Copy the text exactly from the snippet below (without the line numbers), or read_file again.", "") + "\n" + snippet}
+	case count == 1 || (count > 1 && all):
+		n := 1
+		if all {
+			n = -1
+		}
+		updated = strings.Replace(content, oldS, newS, n)
 	case count > 1:
 		return ToolResult{Invalid: true, ErrKey: "edit_multi:" + rel, Status: fmt.Sprintf("old_string muncul %d kali", count),
 			Output: correction(fmt.Sprintf("edit_file: old_string appears %d times in %s (lines %s).", count, rel, matchLines(content, oldS)),
-				"The edit must be unambiguous.", "Include one or two surrounding lines in old_string so it matches only once.", "")}
+				"The edit must be unambiguous.", "Include one or two surrounding lines in old_string so it matches only once, or set replace_all to true to change every occurrence.", "")}
+	default:
+		name, m, n := fuzzyFind(content, oldS)
+		switch {
+		case n == 1:
+			repl := newS
+			if name == "indentation" {
+				repl = reindent(newS, m.oldIndent, m.indent)
+			}
+			tier, at = name, m.start
+			updated = content[:m.start] + repl + content[m.end:]
+		case n > 1:
+			return ToolResult{Invalid: true, ErrKey: "edit_multi:" + rel, Status: fmt.Sprintf("old_string cocok longgar %d kali", n),
+				Output: correction(fmt.Sprintf("edit_file: old_string does not match %s exactly, and ignoring %s it matches %d places.", rel, name, n),
+					"The edit must be unambiguous.", "Copy old_string exactly from read_file output, with one or two surrounding lines.", "")}
+		default:
+			snippet, why := nearestSnippet(content, oldS)
+			return ToolResult{Invalid: true, ErrKey: "edit_nomatch:" + rel, Status: "old_string tidak ditemukan",
+				Output: correction("edit_file: old_string was not found in "+rel+".", why,
+					"Copy the text exactly from the snippet below (without the line numbers), or read_file again.", "") + "\n" + snippet}
+		}
 	}
-	updated := strings.Replace(content, oldS, newS, 1)
-	if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
+	out := updated
+	if crlf {
+		out = strings.ReplaceAll(updated, "\n", "\r\n")
+	}
+	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
 		return a.fileError("edit_file", path, err)
 	}
-	line := strings.Count(content[:strings.Index(content, oldS)], "\n") + 1
+	line := strings.Count(content[:at], "\n") + 1
+	msg, status := fmt.Sprintf("Edited %s at line %d.", rel, line), fmt.Sprintf("baris %d", line)
+	if all && count > 1 {
+		msg, status = fmt.Sprintf("Replaced %d occurrences in %s (first at line %d).", count, rel, line), fmt.Sprintf("%d tempat", count)
+	}
+	if tier != "" {
+		msg += fmt.Sprintf(" old_string did not match exactly; it matched ignoring %s. Copy text exactly from read_file next time.", tier)
+		status += " · cocok longgar (" + tier + ")"
+	}
 	res := ToolResult{
-		Output:  fmt.Sprintf("Edited %s at line %d.", rel, line),
-		Status:  fmt.Sprintf("baris %d", line),
+		Output:  msg,
+		Status:  status,
 		Mutated: path,
 		Diff:    miniDiff(oldS, newS, 20),
 	}
