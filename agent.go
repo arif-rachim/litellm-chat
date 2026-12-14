@@ -66,7 +66,8 @@ type Agent struct {
 
 	carry string // a harness note for the next turn (e.g. work left unfinished)
 
-	shell Shell // what the bash tool runs (shell.go)
+	shell     Shell // what the bash tool runs (shell.go)
+	exploring bool  // inside an explore run (explore.go): read-only tools, minimal harness
 
 	changed []string // every file changed this session, in order (compaction facts, saved sessions)
 
@@ -616,7 +617,7 @@ func (a *Agent) runVerifier(ctx context.Context, st *turnState) (ran, ok, giveUp
 const maxVerifyRejects = 3
 
 func (a *Agent) call(ctx context.Context, think bool, st *turnState) (*Response, error) {
-	body := map[string]any{"model": a.model, "tools": toolSchemas(a.sub != nil)}
+	body := map[string]any{"model": a.model, "tools": schemasOf(a.offeredTools())}
 	mergeInto(body, a.profile.ExtraBody)
 	msgs := a.msgs
 	// The mode note and the attempt ledger ride along in the system message:
@@ -649,7 +650,7 @@ func (a *Agent) call(ctx context.Context, think bool, st *turnState) (*Response,
 		body["max_tokens"] = n
 	}
 	a.log.Event("request", map[string]any{"step": st.step, "think": thinking, "msgs": len(msgs), "tokens_est": estTokens(msgs),
-		"extra": strings.Join(extra, "\n\n"), "tools": len(toolSchemas(a.sub != nil))})
+		"extra": strings.Join(extra, "\n\n"), "tools": len(a.offeredTools())})
 	a.ui.BeginResponse(thinking)
 	resp, err := a.client.Chat(ctx, body, a.profile.parseOpts(thinking), Handlers{Text: a.ui.Text, Think: a.ui.Think})
 	a.ui.EndResponse()
@@ -796,6 +797,8 @@ func callSummary(name string, args map[string]any) string {
 			s += " " + p
 		}
 		return s
+	case "explore":
+		return str(args, "question")
 	case "grep":
 		s := str(args, "pattern")
 		if p := str(args, "path"); p != "" {
@@ -827,7 +830,7 @@ func (a *Agent) execTool(ctx context.Context, c ToolCall, st *turnState) ToolRes
 	tool := toolByName(name)
 	if tool == nil {
 		var sigs []string
-		for _, t := range activeTools(a.sub != nil) {
+		for _, t := range a.offeredTools() {
 			sigs = append(sigs, t.signature())
 		}
 		return a.invalid("unknown_tool:"+raw, fmt.Sprintf("tool %q tidak dikenal", raw), correction(
@@ -840,6 +843,18 @@ func (a *Agent) execTool(ctx context.Context, c ToolCall, st *turnState) ToolRes
 			name+" only exists inside a /task run.",
 			"There is no subtask to close in an ordinary turn.",
 			"Give your final answer, or track steps with todo.", ""))
+	}
+	if a.exploring && !isExploreTool(name) {
+		return a.invalid("out_of_scope:"+name, name+" tidak ada di explore", correction(
+			name+" is not available here: this is a read-only search.",
+			"explore can only read: read_file, list_files and grep.",
+			"Find the answer with those tools, then give it as your final answer.", ""))
+	}
+	if a.sub != nil && name == "explore" {
+		return a.invalid("out_of_scope:explore", "explore tidak ada di dalam subtask", correction(
+			"explore is not available inside a subtask.",
+			"A subtask is small on purpose; search with grep and read_file directly.",
+			"Use grep or read_file.", ""))
 	}
 	if a.sub != nil && name == "todo" {
 		return a.invalid("out_of_scope:todo", "todo tidak ada di dalam subtask", correction(

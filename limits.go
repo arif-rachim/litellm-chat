@@ -136,7 +136,7 @@ func (a *Agent) describeLimits() string {
 // always runs with the full harness: its verify gate is what the plan is
 // built on.
 func (a *Agent) minimal() bool {
-	return a.cfg.Harness == "minimal" && a.sub == nil
+	return (a.cfg.Harness == "minimal" && a.sub == nil) || a.exploring
 }
 
 func validHarness(h string) bool { return h == "full" || h == "minimal" }
