@@ -65,13 +65,16 @@ type Agent struct {
 	log  *SessionLog // nil = no session log
 
 	carry string // a harness note for the next turn (e.g. work left unfinished)
+
+	learnedCtx int // window learned from a context-length rejection (retry.go); 0 = none
 }
 
 func NewAgent(cfg *Config, ui *UI, ask, askLine Asker, user []Profile, cwd string) *Agent {
 	a := &Agent{
-		cfg: cfg, client: NewClient(cfg.BaseURL, cfg.APIKey), ui: ui, ask: ask, askLine: askLine, user: user,
+		cfg: cfg, ui: ui, ask: ask, askLine: askLine, user: user,
 		always: map[string]bool{}, cwd: cwd, readFiles: map[string]bool{},
 	}
+	a.setClient(cfg.BaseURL, cfg.APIKey)
 	a.env = DetectEnv(cwd)
 	a.SetModel(cfg.Model)
 	a.Reset()
@@ -81,13 +84,22 @@ func NewAgent(cfg *Config, ui *UI, ask, askLine Asker, user []Profile, cwd strin
 // Reconfigure applies a new endpoint, key and model at runtime (used by /config).
 func (a *Agent) Reconfigure(base, key, model string) {
 	a.cfg.BaseURL, a.cfg.APIKey = base, key
-	a.client = NewClient(base, key)
+	a.setClient(base, key)
 	a.SetModel(model)
+}
+
+func (a *Agent) setClient(base, key string) {
+	a.client = NewClient(base, key)
+	a.client.OnRetry = func(attempt int, why string, wait time.Duration) {
+		a.ui.Warn(fmt.Sprintf("endpoint gagal (%s); mencoba lagi dalam %s (percobaan %d)", clip(why, 120), wait, attempt+1))
+		a.log.Event("harness", map[string]any{"kind": "retry", "attempt": attempt, "why": why, "wait": wait.String()})
+	}
 }
 
 func (a *Agent) SetModel(model string) {
 	a.model = model
 	a.profile = SelectProfile(model, a.cfg.BaseURL, a.user)
+	a.learnedCtx = 0
 }
 
 func (a *Agent) Reset() {
@@ -97,10 +109,14 @@ func (a *Agent) Reset() {
 }
 
 func (a *Agent) ctxLimit() int {
+	n := a.profile.Ctx
 	if a.cfg.Ctx > 0 {
-		return a.cfg.Ctx
+		n = a.cfg.Ctx
 	}
-	return a.profile.Ctx
+	if a.learnedCtx > 0 && a.learnedCtx < n {
+		n = a.learnedCtx
+	}
+	return n
 }
 
 // RunTurn handles one user message until the model gives a final answer.
@@ -226,6 +242,11 @@ func (a *Agent) loop(ctx context.Context, st *turnState, maxSteps int) (loopOutc
 		think := wantThink(a.cfg.Think, st)
 		st.needThink = false
 		resp, err := a.call(ctx, think, st)
+		if err != nil && a.learnOverflow(err) {
+			// The endpoint named the real window: trim to it and send again.
+			a.fitContext()
+			resp, err = a.call(ctx, think, st)
+		}
 		if err != nil {
 			var ae *APIError
 			if errors.As(err, &ae) && hasImages(a.msgs) && strings.Contains(strings.ToLower(ae.Body), "image") {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Message is one chat message in OpenAI format. Unexported fields are harness
@@ -101,6 +102,11 @@ type Client struct {
 	BaseURL string
 	APIKey  string
 	HTTP    *http.Client
+	// RetryDelays are the waits before each new attempt after a transient
+	// failure (retry.go); nil = defaultRetryDelays, empty = no retry.
+	RetryDelays []time.Duration
+	// OnRetry, when set, is told about each retry before its wait.
+	OnRetry func(attempt int, why string, wait time.Duration)
 }
 
 func NewClient(baseURL, apiKey string) *Client {
@@ -123,25 +129,11 @@ func (c *Client) Chat(ctx context.Context, body map[string]any, po ParseOpts, h 
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", c.endpoint(), bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	req.Header.Set("X-Title", "lchat")
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.send(ctx, data)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, &APIError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
-	}
 
 	acc := newAccumulator(po, h)
 	if strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
@@ -172,6 +164,55 @@ func (c *Client) Chat(ctx context.Context, body map[string]any, po ParseOpts, h 
 		}
 	}
 	return acc.result(), nil
+}
+
+// send posts the request, retrying transient failures (retry.go). It
+// returns a response with status 200, or an error.
+func (c *Client) send(ctx context.Context, data []byte) (*http.Response, error) {
+	delays := c.RetryDelays
+	if delays == nil {
+		delays = defaultRetryDelays
+	}
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, "POST", c.endpoint(), bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		if c.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+c.APIKey)
+		}
+		req.Header.Set("X-Title", "lchat")
+		resp, err := c.HTTP.Do(req)
+		status, wait := 0, time.Duration(0)
+		if err == nil {
+			if resp.StatusCode == http.StatusOK {
+				return resp, nil
+			}
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			status, wait = resp.StatusCode, retryAfter(resp.Header)
+			err = &APIError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
+			if !retryable(status, nil) {
+				return nil, err
+			}
+		} else if !retryable(0, err) {
+			return nil, err
+		}
+		if attempt >= len(delays) || ctx.Err() != nil {
+			return nil, err
+		}
+		if wait == 0 {
+			wait = delays[attempt]
+		}
+		if c.OnRetry != nil {
+			c.OnRetry(attempt+1, describeRetry(status, err), wait)
+		}
+		if serr := sleepCtx(ctx, wait); serr != nil {
+			return nil, serr
+		}
+	}
 }
 
 // flexString accepts a JSON string or any other JSON value (kept as raw text).
