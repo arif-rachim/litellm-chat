@@ -79,10 +79,32 @@ func RunConfigWizard(ctx context.Context, a *Agent, p Prompter, path string) err
 		key = s
 	}
 
-	// Ask the endpoint which models this key can use.
-	client := NewClient(base, key)
-	ui.Info("  mengambil daftar model…")
-	models, err := FetchModels(ctx, client)
+	// Check the key and ask the endpoint which models it can use. A refused
+	// key is asked again: saving it would only fail at the first request.
+	var models []ModelInfo
+	for {
+		client := NewClient(base, key)
+		err = CheckKey(ctx, client)
+		if authStatus(err) == 0 {
+			if err != nil { // unreachable check: the model list may still work
+				ui.Warn("tidak bisa memeriksa key: " + err.Error())
+			}
+			ui.Info("  mengambil daftar model…")
+			models, err = FetchModels(ctx, client)
+		}
+		if authStatus(err) == 0 {
+			break
+		}
+		ui.Warn(keyRejected(err))
+		in, err := p.Secret(ctx, "  ketik key lain (kosong = batal) › ")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(in) == "" {
+			return fmt.Errorf("key ditolak endpoint; konfigurasi tidak disimpan")
+		}
+		key = strings.TrimSpace(in)
+	}
 	if err != nil {
 		ui.Warn("gagal mengambil daftar model: " + err.Error())
 		id, ierr := p.Line(ctx, fmt.Sprintf("  ketik nama model manual [%s] › ", a.cfg.Model))
@@ -145,8 +167,10 @@ func finishConfig(ctx context.Context, a *Agent, p Prompter, path string, saved 
 
 	ans, err := p.Confirm(ctx, "  jalankan probe untuk mengenali model ini sekarang? [y/N] ")
 	if err == nil && ans == "y" {
-		prof := RunProbe(ctx, a.client, model, a.profile, a.ui.log)
-		if err := SaveProfile(a.cfg.ModelsPath, prof); err != nil {
+		prof, err := RunProbe(ctx, a.client, model, a.profile, a.ui.log)
+		if err != nil {
+			a.ui.Warn("probe gagal, profil " + a.profile.Name + " tetap dipakai")
+		} else if err := SaveProfile(a.cfg.ModelsPath, prof); err != nil {
 			a.ui.Warn("gagal menyimpan profil: " + err.Error())
 		} else {
 			a.user, _ = LoadUserProfiles(a.cfg.ModelsPath)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -165,7 +166,8 @@ func FetchModels(ctx context.Context, c *Client) ([]ModelInfo, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d saat mengambil daftar model", resp.StatusCode)
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, &APIError{Status: resp.StatusCode, Body: string(b)}
 	}
 	var out struct {
 		Data []ModelInfo `json:"data"`

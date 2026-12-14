@@ -512,8 +512,11 @@ membuat satu langkah gagal tanpa alasan.
 | `grep` Go murni | `search.go` | Merangkai `grep -rn` dengan flag dan kutip yang benar memakan langkah, dan di Windows bisa tidak ada. Tidak ada tool `glob` terpisah: `list_files` menerima pola path dengan `**`, dan tool yang lebih sedikit membantu model kecil memilih. |
 | Shell yang benar di Windows | `shell.go` | `bash` di PATH Windows sering launcher WSL di System32, yang menjalankan perintah di dalam Linux. lchat mencari Git Bash lewat `git` dan folder instalasi biasa, lalu PowerShell. `<env>` menyebut shell-nya, dan error "not recognized" diberi petunjuk. |
 | Profil Qwen4 | `profile.go`, `limits.go` | Qwen4 mematikan thinking dengan `reasoning_effort: "none"` di level atas, bukan `enable_thinking`. `lchat probe` kini juga mencoba cara ini. |
+| Probe gagal tidak disimpan | `probeFailed` (`profile.go`) | Kalau semua permintaan probe error (misalnya 401 karena key salah), hasilnya dulu tetap disimpan dengan `thinking: none` dan menimpa profil bawaan. Sekarang probe berhenti, menyebut alasannya (key ditolak dibedakan), dan tidak menyimpan apa pun. |
+| Key diperiksa di `/config` | `keycheck.go`, wizard | OpenRouter menyajikan daftar model tanpa key, jadi key salah baru ketahuan di request chat pertama. Wizard kini memanggil `GET /api/v1/key` (OpenRouter) atau memakai `/models` yang butuh key (LiteLLM). Kalau ditolak, wizard minta key lain; jawaban kosong membatalkan tanpa menyimpan. |
 
-Test: `TestRetryTransientFailures`, `TestNoRetryOnClientError`,
+Test: `TestProbeAuthFailureSavesNothing`, `TestProbeAllFailSavesNothing`,
+`TestCheckKey`, `TestConfigWizardRejectedKey`, `TestRetryTransientFailures`, `TestNoRetryOnClientError`,
 `TestRetryGivesUpAndHonoursRetryAfter`, `TestRetryStopsOnCancel`,
 `TestOverflowLimit`, `TestOverflowShrinksWindowAndRetries`,
 `TestLongOutputIsSaved`, `TestTolerantEdit`,
