@@ -41,6 +41,7 @@ var limitTiers = []limitTier{
 	{"qwen3", "*qwen3*", Limits{MaxTokens: 32768, IdleSteps: 6, Extend: 1}},
 	{"qwen3.5", "*qwen3.5*", Limits{MaxTokens: 32768, IdleSteps: 8, Extend: 2}},
 	{"qwen3.6", "*qwen3.6*", Limits{MaxTokens: 32768, IdleSteps: 8, Extend: 2}},
+	{"qwen4", "*qwen4*", Limits{MaxTokens: 32768, IdleSteps: 8, Extend: 2}},
 	{"large", "*claude*", Limits{MaxTokens: 32000, IdleSteps: 10, Extend: 3}},
 	{"large", "*gpt-5*", Limits{IdleSteps: 10, Extend: 3}},
 	{"large", "*deepseek*", Limits{IdleSteps: 10, Extend: 3}},

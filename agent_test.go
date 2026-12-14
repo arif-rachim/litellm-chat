@@ -272,6 +272,8 @@ func TestProbe(t *testing.T) {
 				think = kw["enable_thinking"] != false
 			case "always":
 				think = true
+			case "effort":
+				think = body["reasoning_effort"] != "none"
 			}
 			var chunks []map[string]any
 			if think {
@@ -289,13 +291,16 @@ func TestProbe(t *testing.T) {
 			io.WriteString(w, sse(chunks...))
 		}))
 	}
-	for kind, want := range map[string]string{"kwargs": "chat_template_kwargs", "always": "always", "none": "none"} {
+	for kind, want := range map[string]string{"kwargs": "chat_template_kwargs", "effort": "reasoning_effort", "always": "always", "none": "none"} {
 		srv := serve(kind)
 		base := SelectProfile("m", srv.URL, nil)
 		p := RunProbe(context.Background(), NewClient(srv.URL, ""), "m", base, io.Discard)
 		srv.Close()
 		if p.Thinking.Control != want {
 			t.Errorf("%s: control = %s, want %s", kind, p.Thinking.Control, want)
+		}
+		if kind == "effort" && (p.Thinking.EffortOn != "high" || p.Thinking.EffortOff != "none") {
+			t.Errorf("effort: on/off = %q/%q, want high/none", p.Thinking.EffortOn, p.Thinking.EffortOff)
 		}
 		if kind == "none" && p.ToolFormat[1] != "hermes" {
 			t.Errorf("none: tool_format = %v, want hermes first after native", p.ToolFormat)

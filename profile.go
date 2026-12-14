@@ -75,6 +75,16 @@ const builtinProfiles = `{"profiles": [
    "sampling": {"no_think": {"temperature": 0.7, "top_p": 0.8, "top_k": 20}}, "ctx": 65536},
   {"name": "qwen3-thinking", "match": "*qwen3*thinking*", "thinking": {"control": "always", "implicit_open": true},
    "sampling": {"think": {"temperature": 0.6, "top_p": 0.95, "top_k": 20}}, "ctx": 65536},
+  {"name": "qwen4", "match": "*qwen4*",
+   "thinking": {"control": "reasoning_effort", "effort_on": "high", "effort_off": "none"},
+   "sampling": {"think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                "no_think": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}},
+   "ctx": 65536},
+  {"name": "qwen4-openrouter", "match": "*qwen4*", "match_url": "*openrouter.ai*",
+   "thinking": {"control": "body", "on_body": {"reasoning": {"enabled": true}}, "off_body": {"reasoning": {"enabled": false}}},
+   "sampling": {"think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                "no_think": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}},
+   "ctx": 65536},
   {"name": "thinking", "match": "*thinking*", "thinking": {"control": "always"}}
 ]}`
 
@@ -393,6 +403,9 @@ func RunProbe(ctx context.Context, c *Client, model string, base *Profile, w io.
 	kwOn := send("chat_template_kwargs thinking=true", map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": true}}, q, false)
 	kwOff := send("chat_template_kwargs thinking=false", map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}}, q, false)
 	noThink := send("prompt /no_think", nil, q+"\n/no_think", false)
+	// Qwen4 and gpt-oss style: a top-level reasoning_effort, "none" to switch off.
+	effOn := send("reasoning_effort=high", map[string]any{"reasoning_effort": "high"}, q, false)
+	effOff := send("reasoning_effort=none", map[string]any{"reasoning_effort": "none"}, q, false)
 
 	p := *base
 	if base.Limits != nil {
@@ -411,14 +424,16 @@ func RunProbe(ctx context.Context, c *Client, model string, base *Profile, w io.
 		t.OffBody = map[string]any{"reasoning": map[string]any{"enabled": false}}
 	case kwOn.thinks() && kwOff.err == nil && !kwOff.thinks():
 		t.Control, t.Kwarg, t.OnValue, t.OffValue = "chat_template_kwargs", "enable_thinking", true, false
+	case effOn.thinks() && effOff.err == nil && !effOff.thinks():
+		t.Control, t.EffortOn, t.EffortOff = "reasoning_effort", "high", "none"
 	case plain.thinks() && noThink.err == nil && !noThink.thinks():
 		t.Control = "prompt_switch"
-	case plain.thinks() || bodyOn.thinks() || kwOn.thinks():
+	case plain.thinks() || bodyOn.thinks() || kwOn.thinks() || effOn.thinks():
 		t.Control = "always"
 	default:
 		t.Control = "none"
 	}
-	for _, r := range []probeResult{plain, bodyOn, kwOn} {
+	for _, r := range []probeResult{plain, bodyOn, kwOn, effOn} {
 		if r.err == nil && r.resp.StrayClose {
 			t.ImplicitOpen = true
 		}

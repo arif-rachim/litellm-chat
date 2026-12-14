@@ -15,6 +15,9 @@ func TestSelectProfile(t *testing.T) {
 		{"qwen/qwen3.5-35b-a3b", "https://openrouter.ai/api/v1", "qwen3-openrouter"},
 		{"qwen3-30b-a3b-instruct-2507", "http://x", "qwen3-instruct"},
 		{"qwen3-30b-a3b-thinking-2507", "http://x", "qwen3-thinking"},
+		{"Qwen/Qwen4-35B-A3B", "http://localhost:8000", "qwen4"},
+		{"hosted_vllm/qwen4-35b-a3b", "http://localhost:4000", "qwen4"},
+		{"qwen/qwen4-35b-a3b", "https://openrouter.ai/api/v1", "qwen4-openrouter"},
 		{"some-thinking-model", "http://x", "thinking"},
 		{"gpt-oss", "http://x", "default"},
 	}
@@ -132,5 +135,29 @@ func TestApplySampling(t *testing.T) {
 	d.applySampling(b, false)
 	if len(b) != 0 {
 		t.Fatal("default profile should leave sampling to the server")
+	}
+}
+
+// Qwen4 switches thinking with a top-level reasoning_effort ("none" = off,
+// per the vLLM recipe) and has its own sampling per mode.
+func TestQwen4ThinkingSwitch(t *testing.T) {
+	p := SelectProfile("Qwen/Qwen4-35B-A3B", "http://localhost:8000", nil)
+	if !p.CanSwitch() {
+		t.Fatal("qwen4 thinking must be switchable")
+	}
+	on := map[string]any{}
+	p.applyThinking(on, nil, true)
+	p.applySampling(on, true)
+	if on["reasoning_effort"] != "high" || on["temperature"] != 1.0 {
+		t.Errorf("thinking on: %v", on)
+	}
+	off := map[string]any{}
+	p.applyThinking(off, nil, false)
+	p.applySampling(off, false)
+	if off["reasoning_effort"] != "none" || off["presence_penalty"] != 1.5 || off["temperature"] != 0.7 {
+		t.Errorf("thinking off: %v", off)
+	}
+	if tierFor("qwen4-35b-a3b").MaxTokens != 32768 {
+		t.Error("qwen4 needs the 32k output tier")
 	}
 }
