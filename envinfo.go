@@ -71,9 +71,19 @@ func osName() string {
 }
 
 func detectTools() []string {
-	out := make([]string, len(toolProbes))
 	var wg sync.WaitGroup
-	for i, t := range toolProbes {
+	probes := toolProbes
+	if runtime.GOOS == "windows" { // python3 is often missing there, or the Store stub
+		probes = append(probes[:len(probes):len(probes)], struct {
+			name string
+			args []string
+		}{"python", []string{"--version"}}, struct {
+			name string
+			args []string
+		}{"py", []string{"--version"}})
+	}
+	out := make([]string, len(probes))
+	for i, t := range probes {
 		if _, err := exec.LookPath(t.name); err != nil {
 			continue
 		}
@@ -84,7 +94,10 @@ func detectTools() []string {
 			defer cancel()
 			b, _ := exec.CommandContext(ctx, name, args...).Output()
 			v := reVersion.FindString(string(b))
-			out[i] = strings.TrimSpace(name + " " + v)
+			if v == "" {
+				return // a stub (the Windows Store python3) or a broken install
+			}
+			out[i] = name + " " + v
 		}(i, t.name, t.args)
 	}
 	wg.Wait()

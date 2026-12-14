@@ -495,6 +495,33 @@ pertanyaan persetujuannya (`askPlanApproval`), dan ledger di pesan sistem.
 Test: `TestMinimalHarnessStaysOut`, `TestMinimalHarnessKeepsPlanApproval`,
 `TestValidHarness`.
 
+### 3.10 Infrastruktur yang diambil dari opencode
+
+Bagian 3.1-3.9 adalah logika yang menuntun model. Bagian ini adalah
+infrastruktur di sekitarnya, diambil dari opencode (`packages/core/src`)
+dalam versi sekecil mungkin. Alasan pemilihannya ada di dokumen strategi
+proyek; ringkasnya: loop lchat dipertahankan, yang ditambah hanya hal yang
+membuat satu langkah gagal tanpa alasan.
+
+| Mekanisme | Letak | Kenapa |
+|---|---|---|
+| Retry error sementara | `Client.send`, `retry.go` | 429/5xx/jaringan dulu mengakhiri giliran pada error pertama. Sekarang 4 percobaan (1/2/4/8 detik, atau `Retry-After` maks 60 detik). Hanya request yang diulang, tidak pernah stream yang sudah mencetak teks. |
+| Belajar jendela dari overflow | `overflowLimit`, `learnOverflow`, `a.learnedCtx` | Hitungan token lchat hanya perkiraan. Penolakan "context length" adalah endpoint yang berkata jujur: angka yang disebut (atau 85% dari yang dikirim) menjadi batas `ctxLimit`, konteks dipangkas, request dikirim sekali lagi. Ganti model melupakannya. |
+| Output panjang disimpan | `spill.go` | Bagian tengah output yang dipotong dulu hilang. Sekarang output penuh disimpan ke file privat, hasil tool menyebut path-nya, dan `read_file`/`grep` pada file itu tidak minta izin walau di luar proyek. |
+| Edit toleran | `editmatch.go`, `runEdit` | Model kecil menyalin `old_string` dari ingatan. Tiga tingkat setelah cocok-persis gagal: kutip/strip tipografis, spasi di ujung baris, indentasi. Satu tingkat dipakai **hanya** kalau tepat satu lokasi cocok; cocok-longgar yang ambigu ditolak. Tingkat yang dipakai disebut di hasil (dan di log). `replace_all` dan CRLF juga di sini. |
+| `grep` Go murni | `search.go` | Merangkai `grep -rn` dengan flag dan kutip yang benar memakan langkah, dan di Windows bisa tidak ada. Tidak ada tool `glob` terpisah: `list_files` menerima pola path dengan `**`, dan tool yang lebih sedikit membantu model kecil memilih. |
+| Shell yang benar di Windows | `shell.go` | `bash` di PATH Windows sering launcher WSL di System32, yang menjalankan perintah di dalam Linux. lchat mencari Git Bash lewat `git` dan folder instalasi biasa, lalu PowerShell. `<env>` menyebut shell-nya, dan error "not recognized" diberi petunjuk. |
+| Profil Qwen4 | `profile.go`, `limits.go` | Qwen4 mematikan thinking dengan `reasoning_effort: "none"` di level atas, bukan `enable_thinking`. `lchat probe` kini juga mencoba cara ini. |
+
+Test: `TestRetryTransientFailures`, `TestNoRetryOnClientError`,
+`TestRetryGivesUpAndHonoursRetryAfter`, `TestRetryStopsOnCancel`,
+`TestOverflowLimit`, `TestOverflowShrinksWindowAndRetries`,
+`TestLongOutputIsSaved`, `TestTolerantEdit`,
+`TestTolerantEditRefusesAmbiguity`, `TestReplaceAll`, `TestEditKeepsCRLF`,
+`TestGrepTool`, `TestListFilesPathPattern`, `TestPickWindowsShell`,
+`TestShellArgsAndHints`, `TestMsysPath`, `TestWindowsDangerousCommands`,
+`TestQwen4ThinkingSwitch`, dan kasus `effort` di `TestProbe`.
+
 ## 4. Invarian yang jangan dilanggar
 
 1. **Keadaan dinamis tidak ditulis ke `a.msgs`.** Ledger dan `modeNote` hidup di

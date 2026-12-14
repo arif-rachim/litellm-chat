@@ -18,7 +18,7 @@ Rules:
 10. When a choice is the user's to make (which approach or library, ambiguous instructions, something missing), call ask_user with 2-4 short options instead of guessing. Never use it for facts you can check yourself.
 11. Always write to the user (explanations and the final answer) in the language of the user's message: if the user writes Indonesian, answer in Indonesian. Code, file names and commands stay as they are.
 12. Images the user attaches are already in the conversation: look at them and say what you see. Never analyze an image with a script (pixel colors, PIL); if you only have an image path, read_file on it attaches the image for you to look at.
-13. When one question needs several shell commands, run them in ONE bash call (chain with && or write a small script), not one call per command.
+13. When one question needs several shell commands, run them in ONE bash call (chain them, or write a small script), not one call per command.
 
 Example of a good sequence:
 user: fix the failing sum test

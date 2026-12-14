@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,10 +87,24 @@ var tools = []*Tool{
 		Desc: "List files recursively (skips node_modules, .git, dist, build...).",
 		Params: []Param{
 			{Name: "path", Type: "string", Desc: "Directory (default .)"},
-			{Name: "pattern", Type: "string", Desc: "Optional glob on file names, e.g. *.test.js"},
+			{Name: "pattern", Type: "string", Desc: "Optional glob: on file names (*.test.js), or on paths when it has a / (src/**/*.ts)"},
 		},
 		Example: `{"path": "src", "pattern": "*.js"}`,
 		Run:     runList,
+	},
+	{
+		Name: "grep",
+		Desc: "Search file contents with a regular expression. Returns matching lines as path:line: text. Use it to find where something is defined or used, instead of grep in bash.",
+		Params: []Param{
+			{Name: "pattern", Type: "string", Desc: "Regular expression (or exact text with literal=true)"},
+			{Name: "path", Type: "string", Desc: "File or directory to search (default .)"},
+			{Name: "include", Type: "string", Desc: "Optional glob on file names, e.g. *.go or *.{ts,tsx}"},
+			{Name: "literal", Type: "boolean", Desc: "Treat pattern as exact text, not a regex (default false)"},
+			{Name: "ignore_case", Type: "boolean", Desc: "Case-insensitive search (default false)"},
+		},
+		Required: []string{"pattern"},
+		Example:  `{"pattern": "func parseConfig", "include": "*.go"}`,
+		Run:      runGrep,
 	},
 	{
 		Name: "write_file",
@@ -105,11 +120,12 @@ var tools = []*Tool{
 	},
 	{
 		Name: "edit_file",
-		Desc: "Replace one exact occurrence of old_string with new_string in a file. old_string must match the file exactly (including indentation) and be unique; include surrounding lines to make it unique.",
+		Desc: "Replace one exact occurrence of old_string with new_string in a file. old_string should match the file exactly (including indentation) and be unique; include surrounding lines to make it unique. Set replace_all to change every occurrence (e.g. renaming a variable).",
 		Params: []Param{
 			{Name: "path", Type: "string", Desc: "File path"},
 			{Name: "old_string", Type: "string", Desc: "Exact text to replace"},
 			{Name: "new_string", Type: "string", Desc: "Replacement text"},
+			{Name: "replace_all", Type: "boolean", Desc: "Replace every occurrence instead of exactly one (default false)"},
 		},
 		Required: []string{"path", "old_string", "new_string"},
 		Example:  `{"path": "src/math.js", "old_string": "return a - b;", "new_string": "return a + b;"}`,
@@ -195,6 +211,7 @@ var toolAliases = map[string]string{
 	"read": "read_file", "cat": "read_file", "view": "read_file", "open_file": "read_file", "view_file": "read_file",
 	"write": "write_file", "create_file": "write_file", "save_file": "write_file",
 	"edit": "edit_file", "replace": "edit_file", "str_replace": "edit_file", "replace_in_file": "edit_file",
+	"search": "grep", "rg": "grep", "ripgrep": "grep", "search_files": "grep", "find_in_files": "grep", "grep_search": "grep", "search_code": "grep",
 	"ls": "list_files", "list": "list_files", "list_dir": "list_files", "glob": "list_files", "find_files": "list_files",
 	"todos": "todo", "todo_write": "todo", "todowrite": "todo", "plan": "todo", "update_todo": "todo", "update_todos": "todo",
 }
@@ -217,6 +234,7 @@ var argAliases = map[string]string{
 	"new": "new_string", "new_str": "new_string", "newstring": "new_string", "replacement": "new_string", "new_text": "new_string",
 	"text": "content", "contents": "content", "data": "content", "body": "content", "file_content": "content",
 	"timeout": "timeout_sec", "todos": "items", "tasks": "items", "steps": "items", "glob": "pattern",
+	"query": "pattern", "regex": "pattern", "file_pattern": "include", "case_insensitive": "ignore_case",
 	"start_line": "offset", "line": "offset", "lines": "limit", "max_lines": "limit",
 }
 
@@ -311,6 +329,23 @@ func validateArgs(t *Tool, in map[string]any) (map[string]any, string) {
 			default:
 				problems = append(problems, fmt.Sprintf("%s must be an integer", k))
 			}
+		case "boolean":
+			switch x := v.(type) {
+			case bool:
+			case string:
+				b, err := strconv.ParseBool(strings.TrimSpace(x))
+				if err != nil {
+					problems = append(problems, fmt.Sprintf("%s must be true or false, got %q", k, x))
+					continue
+				}
+				args[k] = b
+			case float64:
+				args[k] = x != 0
+			case nil:
+				delete(args, k)
+			default:
+				problems = append(problems, fmt.Sprintf("%s must be true or false", k))
+			}
 		case "array":
 			if s, ok := v.(string); ok {
 				var arr []any
@@ -349,6 +384,9 @@ func (a *Agent) resolve(p string) string {
 		if h, err := os.UserHomeDir(); err == nil {
 			p = filepath.Join(h, p[2:])
 		}
+	}
+	if runtime.GOOS == "windows" {
+		p = msysPath(p)
 	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(a.cwd, p)
@@ -438,7 +476,8 @@ func runBash(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 	timeout := time.Duration(min(max(num(args, "timeout_sec", 120), 1), 600)) * time.Second
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "bash", "-c", command)
+	argv := a.shell.Args(command)
+	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 	cmd.Dir = a.cwd
 	cmd.Env = append(childEnv(), "CI=true", "PAGER=cat", "GIT_PAGER=cat", "NO_COLOR=1", "FORCE_COLOR=0", "TERM=dumb")
 	killTree(cmd)
@@ -466,9 +505,17 @@ func runBash(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 		note = "\n" + err.Error()
 	}
 	text := out.buf.String()
+	if code != 0 {
+		note += a.shell.notFoundHint(text)
+	}
 	lines := strings.Count(text, "\n")
 	if text == "" {
 		text = "(no output)"
+	}
+	if len(text) > a.cfg.ToolMax && a.cfg.ToolMax > 0 {
+		if p := spill(text); p != "" {
+			note += spillNote(p, text)
+		}
 	}
 	res := ToolResult{
 		Output: fmt.Sprintf("exit_code: %d\n%s%s", code, truncate(text, a.cfg.ToolMax), note),
@@ -603,7 +650,15 @@ func runList(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 			return filepath.SkipDir
 		}
 		if pattern != "" {
-			if ok, _ := filepath.Match(pattern, d.Name()); !ok || d.IsDir() {
+			if d.IsDir() {
+				return nil
+			}
+			if strings.Contains(pattern, "/") {
+				r, _ := filepath.Rel(root, p)
+				if !matchPath(strings.TrimPrefix(pattern, "./"), filepath.ToSlash(r)) {
+					return nil
+				}
+			} else if !matchInclude(pattern, d.Name()) {
 				return nil
 			}
 		}
@@ -640,6 +695,12 @@ func runWrite(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 	content := str(args, "content")
 	_, statErr := os.Stat(path)
 	existed := statErr == nil
+	if existed && !strings.Contains(content, "\r") {
+		// A CRLF file rewritten with LF strings stays CRLF (Windows projects).
+		if old, err := os.ReadFile(path); err == nil && crlfFile(string(old)) {
+			content = strings.ReplaceAll(content, "\n", "\r\n")
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return a.fileError("write_file", path, err)
 	}
@@ -666,11 +727,18 @@ func runWrite(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 func runEdit(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 	path := a.resolve(str(args, "path"))
 	oldS, newS := str(args, "old_string"), str(args, "new_string")
+	all, _ := args["replace_all"].(bool)
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return a.fileError("edit_file", path, err)
 	}
 	content := string(b)
+	crlf := crlfFile(content)
+	if crlf {
+		content = strings.ReplaceAll(content, "\r\n", "\n")
+		oldS = strings.ReplaceAll(oldS, "\r\n", "\n")
+		newS = strings.ReplaceAll(newS, "\r\n", "\n")
+	}
 	if oldS == "" {
 		return ToolResult{Invalid: true, ErrKey: "edit_empty", Status: "old_string kosong",
 			Output: correction("edit_file: old_string is empty.", "edit_file replaces existing text; it needs the exact text to replace.",
@@ -682,25 +750,59 @@ func runEdit(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 	}
 	count := strings.Count(content, oldS)
 	rel := a.rel(path)
+	var updated, tier string
+	at := strings.Index(content, oldS)
 	switch {
-	case count == 0:
-		snippet, why := nearestSnippet(content, oldS)
-		return ToolResult{Invalid: true, ErrKey: "edit_nomatch:" + rel, Status: "old_string tidak ditemukan",
-			Output: correction("edit_file: old_string was not found in "+rel+".", why,
-				"Copy the text exactly from the snippet below (without the line numbers), or read_file again.", "") + "\n" + snippet}
+	case count == 1 || (count > 1 && all):
+		n := 1
+		if all {
+			n = -1
+		}
+		updated = strings.Replace(content, oldS, newS, n)
 	case count > 1:
 		return ToolResult{Invalid: true, ErrKey: "edit_multi:" + rel, Status: fmt.Sprintf("old_string muncul %d kali", count),
 			Output: correction(fmt.Sprintf("edit_file: old_string appears %d times in %s (lines %s).", count, rel, matchLines(content, oldS)),
-				"The edit must be unambiguous.", "Include one or two surrounding lines in old_string so it matches only once.", "")}
+				"The edit must be unambiguous.", "Include one or two surrounding lines in old_string so it matches only once, or set replace_all to true to change every occurrence.", "")}
+	default:
+		name, m, n := fuzzyFind(content, oldS)
+		switch {
+		case n == 1:
+			repl := newS
+			if name == "indentation" {
+				repl = reindent(newS, m.oldIndent, m.indent)
+			}
+			tier, at = name, m.start
+			updated = content[:m.start] + repl + content[m.end:]
+		case n > 1:
+			return ToolResult{Invalid: true, ErrKey: "edit_multi:" + rel, Status: fmt.Sprintf("old_string cocok longgar %d kali", n),
+				Output: correction(fmt.Sprintf("edit_file: old_string does not match %s exactly, and ignoring %s it matches %d places.", rel, name, n),
+					"The edit must be unambiguous.", "Copy old_string exactly from read_file output, with one or two surrounding lines.", "")}
+		default:
+			snippet, why := nearestSnippet(content, oldS)
+			return ToolResult{Invalid: true, ErrKey: "edit_nomatch:" + rel, Status: "old_string tidak ditemukan",
+				Output: correction("edit_file: old_string was not found in "+rel+".", why,
+					"Copy the text exactly from the snippet below (without the line numbers), or read_file again.", "") + "\n" + snippet}
+		}
 	}
-	updated := strings.Replace(content, oldS, newS, 1)
-	if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
+	out := updated
+	if crlf {
+		out = strings.ReplaceAll(updated, "\n", "\r\n")
+	}
+	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
 		return a.fileError("edit_file", path, err)
 	}
-	line := strings.Count(content[:strings.Index(content, oldS)], "\n") + 1
+	line := strings.Count(content[:at], "\n") + 1
+	msg, status := fmt.Sprintf("Edited %s at line %d.", rel, line), fmt.Sprintf("baris %d", line)
+	if all && count > 1 {
+		msg, status = fmt.Sprintf("Replaced %d occurrences in %s (first at line %d).", count, rel, line), fmt.Sprintf("%d tempat", count)
+	}
+	if tier != "" {
+		msg += fmt.Sprintf(" old_string did not match exactly; it matched ignoring %s. Copy text exactly from read_file next time.", tier)
+		status += " · cocok longgar (" + tier + ")"
+	}
 	res := ToolResult{
-		Output:  fmt.Sprintf("Edited %s at line %d.", rel, line),
-		Status:  fmt.Sprintf("baris %d", line),
+		Output:  msg,
+		Status:  status,
 		Mutated: path,
 		Diff:    miniDiff(oldS, newS, 20),
 	}

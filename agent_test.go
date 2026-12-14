@@ -63,6 +63,7 @@ func newFakeAgent(t *testing.T, replies ...string) (*Agent, *fakeLLM, string, *b
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // saved tool outputs stay out of the real home
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644)
 	cfg := &Config{BaseURL: srv.URL, Model: "qwen3.5-35b-a3b", ToolMax: 8000, MaxSteps: 12, Think: "auto", Yolo: true}
 	var screen bytes.Buffer
@@ -148,7 +149,7 @@ func TestInvalidJSONAdvisedAfterThreeTries(t *testing.T) {
 
 func TestUnknownToolAndTextToolCall(t *testing.T) {
 	a, _, _, _ := newFakeAgent(t,
-		toolReply("grep_search", `{"q": "x"}`),
+		toolReply("web_search", `{"q": "x"}`),
 		textReply("Let me read.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.txt\"}}\n</tool_call>"),
 		textReply("Done."),
 	)
@@ -272,6 +273,8 @@ func TestProbe(t *testing.T) {
 				think = kw["enable_thinking"] != false
 			case "always":
 				think = true
+			case "effort":
+				think = body["reasoning_effort"] != "none"
 			}
 			var chunks []map[string]any
 			if think {
@@ -289,13 +292,16 @@ func TestProbe(t *testing.T) {
 			io.WriteString(w, sse(chunks...))
 		}))
 	}
-	for kind, want := range map[string]string{"kwargs": "chat_template_kwargs", "always": "always", "none": "none"} {
+	for kind, want := range map[string]string{"kwargs": "chat_template_kwargs", "effort": "reasoning_effort", "always": "always", "none": "none"} {
 		srv := serve(kind)
 		base := SelectProfile("m", srv.URL, nil)
 		p := RunProbe(context.Background(), NewClient(srv.URL, ""), "m", base, io.Discard)
 		srv.Close()
 		if p.Thinking.Control != want {
 			t.Errorf("%s: control = %s, want %s", kind, p.Thinking.Control, want)
+		}
+		if kind == "effort" && (p.Thinking.EffortOn != "high" || p.Thinking.EffortOff != "none") {
+			t.Errorf("effort: on/off = %q/%q, want high/none", p.Thinking.EffortOn, p.Thinking.EffortOff)
 		}
 		if kind == "none" && p.ToolFormat[1] != "hermes" {
 			t.Errorf("none: tool_format = %v, want hermes first after native", p.ToolFormat)
