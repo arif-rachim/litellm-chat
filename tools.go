@@ -107,6 +107,17 @@ var tools = []*Tool{
 		Run:      runGrep,
 	},
 	{
+		Name: "explore",
+		Desc: "Ask a read-only helper to search the codebase in a separate context and report back (paths, line numbers, names). Use it for open questions that need many reads, like \"where is X handled and what calls it\"; it keeps those reads out of your context. For one known file, use read_file.",
+		Params: []Param{
+			{Name: "question", Type: "string", Desc: "One concrete question about the code"},
+		},
+		Required: []string{"question"},
+		Example:  `{"question": "Where are HTTP requests retried, and which status codes trigger a retry?"}`,
+		// Run is set in explore.go's init: runExplore runs the agent loop,
+		// which reads this table (an initialization cycle otherwise).
+	},
+	{
 		Name: "write_file",
 		Desc: "Create or overwrite a file with the full content. For small changes to an existing file use edit_file.",
 		Params: []Param{
@@ -191,7 +202,7 @@ func activeTools(task bool) []*Tool {
 	}
 	var out []*Tool
 	for _, t := range tools {
-		if t.Name != "todo" {
+		if t.Name != "todo" && t.Name != "explore" {
 			out = append(out, t)
 		}
 	}
@@ -238,9 +249,11 @@ var argAliases = map[string]string{
 	"start_line": "offset", "line": "offset", "lines": "limit", "max_lines": "limit",
 }
 
-func toolSchemas(task bool) []any {
+func toolSchemas(task bool) []any { return schemasOf(activeTools(task)) }
+
+func schemasOf(ts []*Tool) []any {
 	var out []any
-	for _, t := range activeTools(task) {
+	for _, t := range ts {
 		props := map[string]any{}
 		for _, p := range t.Params {
 			s := map[string]any{"type": p.Type, "description": p.Desc}

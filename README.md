@@ -1,6 +1,6 @@
 # lchat
 
-lchat is a small coding agent for the terminal, modelled on Claude Code but built for small open-weight models such as Qwen3.5-35B-A3B and Qwen4-35B-A3B that lose their way on long, multi-step coding tasks. It runs a tool loop (`bash`, `read_file`, `list_files`, `grep`, `write_file`, `edit_file`, `ask_user`, `todo`) against any OpenAI-compatible endpoint, typically a LiteLLM proxy or OpenRouter, and surrounds the model with a harness that repairs broken tool calls, logs every attempt, detects loops and oscillation, escalates when the same failure repeats, and compacts the context after each verified milestone. It is written in Go using only the standard library and builds to a single static binary of about 7 MB for Linux and Windows (amd64 and arm64). It is aimed at developers who want to run a coding agent on self-hosted or cheap models. It is an early-stage personal project with a written roadmap in `docs/rencana.md`; the design notes in `docs/` are written in Indonesian.
+lchat is a small coding agent for the terminal, modelled on Claude Code but built for small open-weight models such as Qwen3.5-35B-A3B and Qwen4-35B-A3B that lose their way on long, multi-step coding tasks. It runs a tool loop (`bash`, `read_file`, `list_files`, `grep`, `explore`, `write_file`, `edit_file`, `ask_user`, `todo`) against any OpenAI-compatible endpoint, typically a LiteLLM proxy or OpenRouter, and surrounds the model with a harness that repairs broken tool calls, logs every attempt, detects loops and oscillation, escalates when the same failure repeats, and compacts the context after each verified milestone. It is written in Go using only the standard library and builds to a single static binary of about 7 MB for Linux and Windows (amd64 and arm64). It is aimed at developers who want to run a coding agent on self-hosted or cheap models. It is an early-stage personal project with a written roadmap in `docs/rencana.md`; the design notes in `docs/` are written in Indonesian.
 
 > Status: early development.
 
@@ -8,7 +8,8 @@ lchat is a small coding agent for the terminal, modelled on Claude Code but buil
 
 The harness is what keeps small models on track:
 
-- **Knows the environment.** The OS, installed tools, project type, `scripts` in `package.json`, and the file tree are sent up front. The model doesn't need to waste steps exploring.
+- **Knows the environment.** The OS, the shell, installed tools, project type, `scripts` in `package.json`, and the file tree are sent up front. The model doesn't need to waste steps exploring.
+- **Layered project instructions.** `~/.config/lchat/AGENTS.md`, then `AGENTS.md` in every folder from the git root down to the working folder (`CLAUDE.md` where a folder has none), 8 KB in all; when it is too long, the farthest file is cut first.
 - **Reminds the model when it makes mistakes.**
   - Broken JSON arguments are repaired automatically.
   - Tool calls written as text are converted into real tool calls.
@@ -25,6 +26,10 @@ The harness is what keeps small models on track:
   - **No-progress budget.** Six steps without new evidence — no new file read, no change, no new kind of failure, no passing verification — and the harness asks once what is missing. It never stops the turn. Running `ls` and `echo` is not progress.
   - **Read before the second edit.** After one successful `edit_file`, the next edit to the same file is rejected until that file is re-read or verified — the copy in the model's context is already stale.
 - **`/task`: decomposition with a done-condition.** For truly large tasks, `/task <request>` (or `lchat --task -p`) asks a planner to break it into 2-8 subtasks, each with **one `verify` command** — and a subtask can only be closed after the harness itself sees that command exit 0. Each subtask runs in a clean context with a small step budget; only facts recorded by the harness carry over. A subtask whose verifier is already green before it starts is skipped ("red first"); a subtask that doesn't fit is split by the harness via the planner; two consecutive failures discard the plan and fall back to a single regular turn. The planner may answer "this is one step", so a false trigger only costs one call. `LCHAT_PLANNER_MODEL` uses a different model for planning; empty = the main model.
+- **Long sessions are summarized, not cut.** Once earlier turns fill 80% of the window, they are replaced by one summary: the files changed this session and the current plan (recorded by the harness), plus a summary the model writes in a fixed template (objective, requirements, decisions, work state, next move, relevant files). The current turn stays verbatim. `/compact` does it on demand.
+- **Sessions can be resumed.** The conversation is saved after every turn under `~/.local/state/lchat/saved/`. `lchat --continue` (`-c`) picks up the last one in this folder; `/resume` lists the last 10 and restores one. `LCHAT_SESSIONS=off` turns it off.
+- **`explore`: a read-only helper.** For an open question about the code ("where is X handled and what calls it?") the model can call `explore`, which searches in its own clean context with only `read_file`, `list_files` and `grep` (15 steps) and returns just the answer, so the files it read never fill the main context.
+- **Custom commands.** A prompt file `.lchat/commands/review.md` (or in `~/.config/lchat/commands/`) becomes `/review`; `$ARGUMENTS` is replaced with what follows the command. They show in `/help` and Tab completion.
 - **A context that never spans more than one milestone.** As soon as a `todo` step is closed with a change that passes verification, the harness compacts that turn's context back to the original request. Only the *handoff* recorded by the harness carries over — completed steps, changed files, passing verification commands, paths that were read — not the transcript. The small model always works in a window that fits in its head, without a separate planner.
 - **Reasoning.**
   - Adaptive thinking: on while planning and after errors, off during routine steps.
@@ -127,6 +132,7 @@ From highest priority: command-line flags, environment variables, the `.env` fil
 | `LCHAT_MAX_TOKENS` | from model limits | output tokens per reply, reasoning included |
 | `LCHAT_TEMPERATURE` | from profile | temperature override |
 | `LCHAT_MODELS` | `~/.config/lchat/models.json` | model profile file |
+| `LCHAT_SESSIONS` | (on) | `off` stops saving sessions for `--continue` / `/resume` |
 | `LCHAT_SHELL` | auto | shell for the `bash` tool (path to `bash` or `pwsh`/`powershell`); auto = bash, on Windows Git Bash then PowerShell |
 | `LCHAT_LOG` | (on) | `off` disables the session log |
 | `LCHAT_LOG_DIR` | `~/.local/state/lchat/sessions` | session log folder (JSONL, `0600`) |
@@ -148,9 +154,9 @@ lchat config                            # set up endpoint, key, and model (guide
 lchat probe -m qwen3.8-27b --save       # detect a new model's behavior, save its profile
 ```
 
-Flags: `-m`, `-p`, `-i <image>`, `--task`, `--planner-model`, `--subtask-steps 8`, `--yolo`, `--mode plan|ask|auto`, `--max-steps N` (0 = no limit), `--harness full|minimal`, `--max-tokens N`, `--extend N` (-1 = never), `--version` / `-V`, `--think auto|on|off`, `--quiet-think`, `--check-ts`, `--raw`, `-v`.
+Flags: `-m`, `-p`, `-i <image>`, `--task`, `--planner-model`, `--subtask-steps 8`, `--yolo`, `--mode plan|ask|auto`, `--max-steps N` (0 = no limit), `--harness full|minimal`, `--max-tokens N`, `--extend N` (-1 = never), `--continue` / `-c`, `--version` / `-V`, `--think auto|on|off`, `--quiet-think`, `--check-ts`, `--raw`, `-v`.
 
-REPL commands: `/config`, `/clear`, `/task <request>`, `/mode [name]`, `/img <path>`, `/paste`, `/model [filter]`, `/profile`, `/think [auto|on|off]`, `/env`, `/help`, `/exit`. Type `/` then Tab to complete command names; the list of candidates appears on its own as you type. `/model` opens the same picker as the wizard, and `/model qwen` only filters it. End a line with `\` for multi-line input.
+REPL commands: `/config`, `/clear`, `/compact`, `/resume [n]`, `/task <request>`, `/mode [name]`, `/img <path>`, `/paste`, `/model [filter]`, `/profile`, `/think [auto|on|off]`, `/env`, `/help`, `/exit`. Type `/` then Tab to complete command names; the list of candidates appears on its own as you type. `/model` opens the same picker as the wizard, and `/model qwen` only filters it. End a line with `\` for multi-line input.
 
 ### Work modes
 

@@ -428,7 +428,7 @@ done:
 
 func toolClass(name string) string {
 	switch name {
-	case "read_file", "list_files", "grep":
+	case "read_file", "list_files", "grep", "explore":
 		return "reading"
 	case "write_file", "edit_file":
 		return "editing files"

@@ -139,6 +139,7 @@ const usage = `lchat: agent coding mini untuk terminal (LiteLLM / OpenAI-compati
 Pakai:
   lchat [flag]                 mode interaktif
   lchat [flag] -p "tugas"      sekali jalan (jawaban ke stdout, aktivitas ke stderr)
+  lchat -c                     lanjutkan sesi terakhir di folder ini (lihat juga /resume)
   lchat --task -p "tugas"      pecah tugas besar jadi subtask terverifikasi, lalu kerjakan satu per satu
   lchat -i shot.png -p "apa ini?"   kirim gambar
   lchat config                 atur endpoint, API key, dan model (dipandu)
@@ -149,11 +150,15 @@ Env: LCHAT_BASE_URL, LCHAT_API_KEY, LCHAT_MODEL, LCHAT_CTX, LCHAT_TOOL_MAX,
      LCHAT_PLANNER_MODEL (model penyusun rencana /task; kosong = model utama), LCHAT_SUBTASK_STEPS
      LCHAT_MAX_STEPS (0 = tanpa batas), LCHAT_HARNESS (full | minimal)
      LCHAT_LOG=off mematikan log sesi; LCHAT_LOG_DIR memindahkannya (default ~/.local/state/lchat/sessions)
+     LCHAT_SESSIONS=off berhenti menyimpan sesi untuk --continue / /resume (default ~/.local/state/lchat/saved)
+     LCHAT_SHELL: shell untuk tool bash (path ke bash atau pwsh/powershell); default bash,
+       di Windows Git Bash lalu PowerShell
      Tanpa LCHAT_BASE_URL/LCHAT_API_KEY tapi ada OPENROUTER_API_KEY: langsung ke OpenRouter.
      Semua variabel ini juga dibaca dari ./.env, .env di samping binary lchat,
      dan ~/.config/lchat/.env.
 
-Flag:
+Instruksi proyek: ~/.config/lchat/AGENTS.md, lalu AGENTS.md (atau CLAUDE.md) dari akar git
+  sampai folder kerja. Perintah kustom: .lchat/commands/<nama>.md jadi /<nama>.
 `
 
 func main() {
@@ -165,7 +170,10 @@ func main() {
 	}
 	cfg := baseConfig()
 	fs := flag.NewFlagSet("lchat", flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage); fs.PrintDefaults() }
+	fs.Usage = func() {
+		fmt.Fprint(os.Stderr, usage+"\n"+replHelp(allCommands(cwdOr()))+"\n\nFlag:\n")
+		fs.PrintDefaults()
+	}
 	fs.StringVar(&cfg.Model, "m", cfg.Model, "nama model (alias di LiteLLM)")
 	prompt := fs.String("p", "", "jalankan satu tugas lalu keluar")
 	var images []string
@@ -185,6 +193,8 @@ func main() {
 	fs.BoolVar(&cfg.CheckTS, "check-ts", false, "auto-check file .ts dengan tsc --noEmit (lambat)")
 	fs.BoolVar(&cfg.Raw, "raw", false, "tampilkan markdown mentah")
 	fs.BoolVar(&cfg.Verbose, "v", false, "tampilkan output tool lengkap")
+	cont := fs.Bool("continue", false, "lanjutkan sesi terakhir di folder ini")
+	fs.BoolVar(cont, "c", false, "sama dengan --continue")
 	showVersion := fs.Bool("version", false, "tampilkan versi dan tanggal build lalu keluar")
 	fs.BoolVar(showVersion, "V", false, "sama dengan --version")
 	_ = fs.Parse(os.Args[1:])
@@ -248,6 +258,9 @@ func main() {
 		}
 	}
 
+	if *cont {
+		agent.ContinueLatest()
+	}
 	if cfg.APIKey == "" && !strings.Contains(cfg.BaseURL, "localhost") {
 		ui.Warn("belum ada API key. Jalankan `lchat config` atau ketik /config untuk mengaturnya.")
 	}
@@ -300,6 +313,9 @@ func runWith(a *Agent, input string, sigs chan os.Signal, run func(context.Conte
 	err := run(ctx, input)
 	close(done)
 	cancel()
+	if serr := a.SaveSession(); serr != nil {
+		a.ui.Warn("sesi tidak bisa disimpan: " + serr.Error())
+	}
 	switch {
 	case err != nil && isCanceled(err):
 		a.ui.EndResponse()
@@ -399,7 +415,7 @@ func newInput(ui *UI, cfg *Config) *input {
 	}
 	if isTTY(os.Stdin) && isTTY(os.Stdout) {
 		in.ed = NewEditor(os.Stdin, os.Stdout)
-		in.ed.cmds, in.ed.color = slashCmds, ui.color
+		in.ed.cmds, in.ed.color = allCommands(cwdOr()), ui.color
 		in.ed.onTab = func() {
 			i := slices.Index(modeOrder, cfg.Mode)
 			cfg.Mode = modeOrder[(i+1)%len(modeOrder)]
@@ -496,6 +512,8 @@ func banner(a *Agent) {
 // suggestion list the editor shows while a command is being typed.
 var slashCmds = []Completion{
 	{"/clear", "", "mulai percakapan baru"},
+	{"/resume", "[nomor]", "lihat sesi tersimpan di folder ini, atau lanjutkan salah satunya"},
+	{"/compact", "", "ringkas giliran-giliran lama jadi satu ringkasan (giliran terakhir tetap utuh)"},
 	{"/config", "", "atur endpoint, API key, dan model (dipandu)"},
 	{"/model", "[filter]", "lihat / ganti model lewat pemilih (angka memilih, teks memfilter)"},
 	{"/task", "<permintaan>", "pecah tugas besar jadi subtask terverifikasi, kerjakan satu per satu"},
@@ -511,10 +529,24 @@ var slashCmds = []Completion{
 	{"/exit", "", "keluar"},
 }
 
-func replHelp() string {
+// allCommands is the built-in commands plus this folder's custom ones.
+func allCommands(cwd string) []Completion {
+	out := slices.Clone(slashCmds)
+	for _, c := range loadCommands(cwd) {
+		out = append(out, Completion{"/" + c.Name, "[argumen]", c.Desc})
+	}
+	return out
+}
+
+func cwdOr() string {
+	d, _ := os.Getwd()
+	return d
+}
+
+func replHelp(cmds []Completion) string {
 	var b strings.Builder
 	b.WriteString("Perintah (Tab melengkapi nama perintah):")
-	for _, c := range slashCmds {
+	for _, c := range cmds {
 		name := c.Name
 		if c.Args != "" {
 			name += " " + c.Args
@@ -589,11 +621,15 @@ func command(a *Agent, in *input, input string, sigs chan os.Signal) (quit bool)
 	case "/exit", "/quit", "/q":
 		return true
 	case "/help", "/?":
-		a.ui.Info(replHelp())
+		a.ui.Info(replHelp(allCommands(a.cwd)))
 	case "/clear":
 		a.Reset()
 		in.pending = nil
 		a.ui.Info("percakapan direset")
+	case "/resume":
+		a.Resume(strings.TrimSpace(strings.TrimPrefix(input, "/resume")))
+	case "/compact":
+		runWith(a, "", sigs, func(ctx context.Context, _ string) error { a.CompactNow(ctx); return nil })
 	case "/img":
 		if len(f) < 2 {
 			a.ui.Warn("pakai: /img <path gambar>")
@@ -653,7 +689,18 @@ func command(a *Agent, in *input, input string, sigs chan os.Signal) (quit bool)
 	case "/env":
 		a.ui.Info(a.env.Block())
 	default:
-		a.ui.Warn("perintah tidak dikenal; /help")
+		prompt, ok, err := expandCommand(a.commands, input)
+		switch {
+		case err != nil:
+			a.ui.Error(err.Error())
+		case !ok:
+			a.ui.Warn("perintah tidak dikenal; /help")
+		default:
+			a.Attach(in.takeImages()...)
+			if err := runTurn(a, prompt, sigs); err != nil && !isCanceled(err) {
+				a.ui.Error(err.Error())
+			}
+		}
 	}
 	return false
 }

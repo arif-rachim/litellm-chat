@@ -522,6 +522,49 @@ Test: `TestRetryTransientFailures`, `TestNoRetryOnClientError`,
 `TestShellArgsAndHints`, `TestMsysPath`, `TestWindowsDangerousCommands`,
 `TestQwen4ThinkingSwitch`, dan kasus `effort` di `TestProbe`.
 
+### 3.11 Sesi panjang: ringkasan, explore, sesi tersimpan, instruksi
+
+Empat tambahan berikutnya dari opencode, juga dalam versi kecil.
+
+**Ringkasan lintas giliran** (`compact.go`). `fitContext` dulu membuang
+giliran tertua utuh begitu konteks lewat 90%, beserta keputusan dan
+permintaan user di dalamnya. Sekarang, begitu konteks lewat 80% dan ada
+giliran lama, `compact` mengganti `a.msgs[1:turnStart]` dengan satu pasang
+pesan: fakta milik harness (file yang berubah sesi ini, `a.changed`, dan
+rencana `todo`) plus ringkasan yang ditulis model dengan templat tetap
+(templat opencode yang dipendekkan), dari transkrip yang output tool-nya
+dipotong. Giliran yang sedang berjalan **tidak pernah** diringkas: itu bukti
+yang sedang dipakai model, dan di dalam giliran checkpoint (§3.6) sudah
+menjaga jendelanya. Ringkasan masuk sebagai pesan biasa di `a.msgs[1]`, jadi
+invarian #1 dan #2 tetap. Kalau panggilan ringkasan gagal, faktanya saja yang
+dipakai. Membuang giliran tertua tetap ada sebagai jalan terakhir. `/compact`
+melakukannya kapan saja dan mempertahankan giliran terakhir.
+
+**`explore`** (`explore.go`). Tool yang menjalankan `a.loop` yang sama di
+konteks bersih dengan hanya `read_file`, `list_files`, `grep` (15 langkah),
+lalu mengembalikan jawabannya saja. `a.msgs`, `turnStart` dan `a.turn` milik
+pemanggil disimpan dan dikembalikan. Selama berjalan `a.minimal()` benar:
+tidak ada yang perlu diverifikasi dalam pencarian, dan rencana pemanggil
+bukan urusannya. Tidak ditawarkan di dalam subtask `/task` dan tidak bisa
+memanggil dirinya sendiri. Ini satu-satunya bentuk subagent yang diambil:
+model kecil buruk dalam mendelegasikan pekerjaan yang mengubah sesuatu, tapi
+"carikan" adalah delegasi yang murah dan mudah dinilai.
+
+**Sesi tersimpan** (`session.go`). Log JSONL (§5b) untuk analisis, bukan
+untuk dilanjutkan. File sesi menyimpan persis yang dibutuhkan request
+berikutnya: pesan (termasuk `summary`/`elided`), `todo`, `a.changed`.
+Ditulis setelah tiap giliran oleh `runWith`. Prompt sistem tidak disimpan,
+dibangun ulang dari lingkungan saat dilanjutkan; gambar hanya dicatat.
+
+**Instruksi berlapis dan perintah kustom** (`instructions.go`). Lihat README.
+Yang terdekat ditaruh terakhir dan tidak pernah yang dipotong lebih dulu.
+
+Test: `TestAutoCompaction`, `TestCompactionFallsBackToFacts`,
+`TestManualCompact`, `TestExploreRunsInItsOwnContext`,
+`TestExploreNotInSubtasks`, `TestSaveAndResumeSession`,
+`TestResumeListsAndSessionsOff`, `TestLayeredInstructions`,
+`TestInstructionsBudget`, `TestCustomCommands`.
+
 ## 4. Invarian yang jangan dilanggar
 
 1. **Keadaan dinamis tidak ditulis ke `a.msgs`.** Ledger dan `modeNote` hidup di

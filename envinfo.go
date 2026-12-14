@@ -48,12 +48,8 @@ func DetectEnv(cwd string) *Env {
 	e.Git = gitInfo(cwd)
 	e.detectProject()
 	e.Tree = fileTree(cwd, 2, 60)
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		if b, err := os.ReadFile(filepath.Join(cwd, name)); err == nil {
-			e.Instructions = truncate(strings.TrimSpace(string(b)), 2048)
-			e.InstructionsFile = name
-			break
-		}
+	if files := findInstructions(cwd); len(files) > 0 {
+		e.Instructions, e.InstructionsFile = renderInstructions(files, cwd, maxInstructions)
 	}
 	return e
 }
