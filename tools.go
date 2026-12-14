@@ -86,10 +86,24 @@ var tools = []*Tool{
 		Desc: "List files recursively (skips node_modules, .git, dist, build...).",
 		Params: []Param{
 			{Name: "path", Type: "string", Desc: "Directory (default .)"},
-			{Name: "pattern", Type: "string", Desc: "Optional glob on file names, e.g. *.test.js"},
+			{Name: "pattern", Type: "string", Desc: "Optional glob: on file names (*.test.js), or on paths when it has a / (src/**/*.ts)"},
 		},
 		Example: `{"path": "src", "pattern": "*.js"}`,
 		Run:     runList,
+	},
+	{
+		Name: "grep",
+		Desc: "Search file contents with a regular expression. Returns matching lines as path:line: text. Use it to find where something is defined or used, instead of grep in bash.",
+		Params: []Param{
+			{Name: "pattern", Type: "string", Desc: "Regular expression (or exact text with literal=true)"},
+			{Name: "path", Type: "string", Desc: "File or directory to search (default .)"},
+			{Name: "include", Type: "string", Desc: "Optional glob on file names, e.g. *.go or *.{ts,tsx}"},
+			{Name: "literal", Type: "boolean", Desc: "Treat pattern as exact text, not a regex (default false)"},
+			{Name: "ignore_case", Type: "boolean", Desc: "Case-insensitive search (default false)"},
+		},
+		Required: []string{"pattern"},
+		Example:  `{"pattern": "func parseConfig", "include": "*.go"}`,
+		Run:      runGrep,
 	},
 	{
 		Name: "write_file",
@@ -196,6 +210,7 @@ var toolAliases = map[string]string{
 	"read": "read_file", "cat": "read_file", "view": "read_file", "open_file": "read_file", "view_file": "read_file",
 	"write": "write_file", "create_file": "write_file", "save_file": "write_file",
 	"edit": "edit_file", "replace": "edit_file", "str_replace": "edit_file", "replace_in_file": "edit_file",
+	"search": "grep", "rg": "grep", "ripgrep": "grep", "search_files": "grep", "find_in_files": "grep", "grep_search": "grep", "search_code": "grep",
 	"ls": "list_files", "list": "list_files", "list_dir": "list_files", "glob": "list_files", "find_files": "list_files",
 	"todos": "todo", "todo_write": "todo", "todowrite": "todo", "plan": "todo", "update_todo": "todo", "update_todos": "todo",
 }
@@ -218,6 +233,7 @@ var argAliases = map[string]string{
 	"new": "new_string", "new_str": "new_string", "newstring": "new_string", "replacement": "new_string", "new_text": "new_string",
 	"text": "content", "contents": "content", "data": "content", "body": "content", "file_content": "content",
 	"timeout": "timeout_sec", "todos": "items", "tasks": "items", "steps": "items", "glob": "pattern",
+	"query": "pattern", "regex": "pattern", "file_pattern": "include", "case_insensitive": "ignore_case",
 	"start_line": "offset", "line": "offset", "lines": "limit", "max_lines": "limit",
 }
 
@@ -626,7 +642,15 @@ func runList(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 			return filepath.SkipDir
 		}
 		if pattern != "" {
-			if ok, _ := filepath.Match(pattern, d.Name()); !ok || d.IsDir() {
+			if d.IsDir() {
+				return nil
+			}
+			if strings.Contains(pattern, "/") {
+				r, _ := filepath.Rel(root, p)
+				if !matchPath(strings.TrimPrefix(pattern, "./"), filepath.ToSlash(r)) {
+					return nil
+				}
+			} else if !matchInclude(pattern, d.Name()) {
 				return nil
 			}
 		}

@@ -786,6 +786,15 @@ func callSummary(name string, args map[string]any) string {
 			s += " " + p
 		}
 		return s
+	case "grep":
+		s := str(args, "pattern")
+		if p := str(args, "path"); p != "" {
+			s += " in " + p
+		}
+		if inc := str(args, "include"); inc != "" {
+			s += " (" + inc + ")"
+		}
+		return s
 	case "write_file", "edit_file":
 		return str(args, "path")
 	case "ask_user":

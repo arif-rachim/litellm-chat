@@ -125,12 +125,12 @@ func commandRisk(cmd string) string {
 // toolRisk returns why this call needs a per-call confirmation, or "".
 func (a *Agent) toolRisk(name string, args map[string]any) string {
 	switch name {
-	case "read_file", "list_files", "write_file", "edit_file":
+	case "read_file", "list_files", "write_file", "edit_file", "grep":
 		p := str(args, "path")
 		if p == "" {
 			p = "."
 		}
-		if name == "read_file" && isSpillPath(a.resolve(p)) {
+		if (name == "read_file" || name == "grep") && isSpillPath(a.resolve(p)) {
 			return "" // a saved tool output (spill.go)
 		}
 		return a.pathRisk(a.resolve(p))

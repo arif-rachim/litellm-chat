@@ -149,7 +149,7 @@ func TestInvalidJSONAdvisedAfterThreeTries(t *testing.T) {
 
 func TestUnknownToolAndTextToolCall(t *testing.T) {
 	a, _, _, _ := newFakeAgent(t,
-		toolReply("grep_search", `{"q": "x"}`),
+		toolReply("web_search", `{"q": "x"}`),
 		textReply("Let me read.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.txt\"}}\n</tool_call>"),
 		textReply("Done."),
 	)
