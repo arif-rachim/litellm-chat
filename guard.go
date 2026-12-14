@@ -102,6 +102,10 @@ var dangerousCmds = []struct {
 	{regexp.MustCompile(`\bkill\s+-9\s+-1\b|\b(pkill|killall)\s`), "mematikan banyak proses"},
 	{regexp.MustCompile(`:\(\)\s*\{`), "fork bomb"},
 	{regexp.MustCompile(`>\s*/dev/(sd|nvme|hd)`), "menulis langsung ke disk"},
+	// PowerShell and cmd, for Windows without bash (shell.go).
+	{regexp.MustCompile(`(?i)\b(Remove-Item|rm|ri|del|erase)\b[^;|]*\s-(Recurse|Force)\b|(?i)\b(rd|rmdir|del|erase)\s+/[sq]\b`), "hapus paksa/rekursif (Remove-Item -Recurse / rd /s)"},
+	{regexp.MustCompile(`(?i)\b(Format-Volume|Clear-Disk|Stop-Computer|Restart-Computer|diskpart|format\s+[a-z]:)`), "operasi disk/sistem"},
+	{regexp.MustCompile(`(?i)\b(iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|]*\|\s*(iex|Invoke-Expression)\b`), "menjalankan script dari internet (irm | iex)"},
 }
 
 // commandRisk explains why a bash command needs confirmation, or returns "".

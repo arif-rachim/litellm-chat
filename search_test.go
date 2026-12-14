@@ -18,7 +18,7 @@ func TestGrepTool(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "bin.dat"), []byte("parseConfig\x00\x01"), 0o644)
 
 	res := runGrep(context.Background(), a, map[string]any{"pattern": "parseConfig"})
-	want := []string{filepath.Join("src", "deep", "a.ts") + ":1: const x = parseConfig(1)", filepath.Join("src", "main.go") + ":2: func parseConfig() {}"}
+	want := []string{"src/deep/a.ts:1: const x = parseConfig(1)", "src/main.go:2: func parseConfig() {}"}
 	if res.Output != strings.Join(want, "\n") {
 		t.Errorf("got:\n%s\nwant:\n%s", res.Output, strings.Join(want, "\n"))
 	}

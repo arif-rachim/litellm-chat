@@ -66,6 +66,8 @@ type Agent struct {
 
 	carry string // a harness note for the next turn (e.g. work left unfinished)
 
+	shell Shell // what the bash tool runs (shell.go)
+
 	learnedCtx int // window learned from a context-length rejection (retry.go); 0 = none
 }
 
@@ -76,7 +78,9 @@ func NewAgent(cfg *Config, ui *UI, ask, askLine Asker, user []Profile, cwd strin
 	}
 	a.setClient(cfg.BaseURL, cfg.APIKey)
 	go cleanSpills()
+	a.shell = FindShell()
 	a.env = DetectEnv(cwd)
+	a.env.Shell = a.shell.Describe()
 	a.SetModel(cfg.Model)
 	a.Reset()
 	return a

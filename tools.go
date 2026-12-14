@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -384,6 +385,9 @@ func (a *Agent) resolve(p string) string {
 			p = filepath.Join(h, p[2:])
 		}
 	}
+	if runtime.GOOS == "windows" {
+		p = msysPath(p)
+	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(a.cwd, p)
 	}
@@ -472,7 +476,8 @@ func runBash(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 	timeout := time.Duration(min(max(num(args, "timeout_sec", 120), 1), 600)) * time.Second
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "bash", "-c", command)
+	argv := a.shell.Args(command)
+	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 	cmd.Dir = a.cwd
 	cmd.Env = append(childEnv(), "CI=true", "PAGER=cat", "GIT_PAGER=cat", "NO_COLOR=1", "FORCE_COLOR=0", "TERM=dumb")
 	killTree(cmd)
@@ -500,6 +505,9 @@ func runBash(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 		note = "\n" + err.Error()
 	}
 	text := out.buf.String()
+	if code != 0 {
+		note += a.shell.notFoundHint(text)
+	}
 	lines := strings.Count(text, "\n")
 	if text == "" {
 		text = "(no output)"
@@ -687,6 +695,12 @@ func runWrite(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 	content := str(args, "content")
 	_, statErr := os.Stat(path)
 	existed := statErr == nil
+	if existed && !strings.Contains(content, "\r") {
+		// A CRLF file rewritten with LF strings stays CRLF (Windows projects).
+		if old, err := os.ReadFile(path); err == nil && crlfFile(string(old)) {
+			content = strings.ReplaceAll(content, "\n", "\r\n")
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return a.fileError("write_file", path, err)
 	}
