@@ -496,6 +496,7 @@ func banner(a *Agent) {
 // suggestion list the editor shows while a command is being typed.
 var slashCmds = []Completion{
 	{"/clear", "", "mulai percakapan baru"},
+	{"/compact", "", "ringkas giliran-giliran lama jadi satu ringkasan (giliran terakhir tetap utuh)"},
 	{"/config", "", "atur endpoint, API key, dan model (dipandu)"},
 	{"/model", "[filter]", "lihat / ganti model lewat pemilih (angka memilih, teks memfilter)"},
 	{"/task", "<permintaan>", "pecah tugas besar jadi subtask terverifikasi, kerjakan satu per satu"},
@@ -594,6 +595,8 @@ func command(a *Agent, in *input, input string, sigs chan os.Signal) (quit bool)
 		a.Reset()
 		in.pending = nil
 		a.ui.Info("percakapan direset")
+	case "/compact":
+		runWith(a, "", sigs, func(ctx context.Context, _ string) error { a.CompactNow(ctx); return nil })
 	case "/img":
 		if len(f) < 2 {
 			a.ui.Warn("pakai: /img <path gambar>")

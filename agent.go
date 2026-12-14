@@ -68,6 +68,8 @@ type Agent struct {
 
 	shell Shell // what the bash tool runs (shell.go)
 
+	changed []string // every file changed this session, in order (compaction facts, saved sessions)
+
 	learnedCtx int // window learned from a context-length rejection (retry.go); 0 = none
 }
 
@@ -109,6 +111,7 @@ func (a *Agent) SetModel(model string) {
 
 func (a *Agent) Reset() {
 	a.msgs = []Message{{Role: "system", Content: systemPrompt(a.env)}}
+	a.changed = nil
 	a.todos = nil
 	a.plan, a.sub = nil, nil
 }
@@ -242,6 +245,9 @@ func (a *Agent) loop(ctx context.Context, st *turnState, maxSteps int) (loopOutc
 	for st.step = 0; ; st.step++ {
 		if maxSteps > 0 && st.step >= maxSteps && !a.extendBudget(st, &maxSteps) {
 			break
+		}
+		if a.compactNeeded() {
+			a.compact(ctx, a.turnStart, "otomatis")
 		}
 		a.fitContext()
 		think := wantThink(a.cfg.Think, st)
@@ -919,6 +925,9 @@ func (a *Agent) execTool(ctx context.Context, c ToolCall, st *turnState) ToolRes
 		}
 	}
 	if res.Mutated != "" {
+		if !slices.Contains(a.changed, res.Mutated) {
+			a.changed = append(a.changed, res.Mutated)
+		}
 		a.mutations++
 		st.noteMutation(res.Mutated, res.CheckOK)
 		st.evidence = true
