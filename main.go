@@ -407,7 +407,7 @@ func newInput(ui *UI, cfg *Config) *input {
 	}
 	if isTTY(os.Stdin) && isTTY(os.Stdout) {
 		in.ed = NewEditor(os.Stdin, os.Stdout)
-		in.ed.cmds, in.ed.color = slashCmds, ui.color
+		in.ed.cmds, in.ed.color = allCommands(cwdOr()), ui.color
 		in.ed.onTab = func() {
 			i := slices.Index(modeOrder, cfg.Mode)
 			cfg.Mode = modeOrder[(i+1)%len(modeOrder)]
@@ -521,10 +521,24 @@ var slashCmds = []Completion{
 	{"/exit", "", "keluar"},
 }
 
-func replHelp() string {
+// allCommands is the built-in commands plus this folder's custom ones.
+func allCommands(cwd string) []Completion {
+	out := slices.Clone(slashCmds)
+	for _, c := range loadCommands(cwd) {
+		out = append(out, Completion{"/" + c.Name, "[argumen]", c.Desc})
+	}
+	return out
+}
+
+func cwdOr() string {
+	d, _ := os.Getwd()
+	return d
+}
+
+func replHelp(cmds []Completion) string {
 	var b strings.Builder
 	b.WriteString("Perintah (Tab melengkapi nama perintah):")
-	for _, c := range slashCmds {
+	for _, c := range cmds {
 		name := c.Name
 		if c.Args != "" {
 			name += " " + c.Args
@@ -599,7 +613,7 @@ func command(a *Agent, in *input, input string, sigs chan os.Signal) (quit bool)
 	case "/exit", "/quit", "/q":
 		return true
 	case "/help", "/?":
-		a.ui.Info(replHelp())
+		a.ui.Info(replHelp(allCommands(a.cwd)))
 	case "/clear":
 		a.Reset()
 		in.pending = nil
@@ -667,7 +681,18 @@ func command(a *Agent, in *input, input string, sigs chan os.Signal) (quit bool)
 	case "/env":
 		a.ui.Info(a.env.Block())
 	default:
-		a.ui.Warn("perintah tidak dikenal; /help")
+		prompt, ok, err := expandCommand(a.commands, input)
+		switch {
+		case err != nil:
+			a.ui.Error(err.Error())
+		case !ok:
+			a.ui.Warn("perintah tidak dikenal; /help")
+		default:
+			a.Attach(in.takeImages()...)
+			if err := runTurn(a, prompt, sigs); err != nil && !isCanceled(err) {
+				a.ui.Error(err.Error())
+			}
+		}
 	}
 	return false
 }

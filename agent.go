@@ -66,8 +66,9 @@ type Agent struct {
 
 	carry string // a harness note for the next turn (e.g. work left unfinished)
 
-	shell     Shell // what the bash tool runs (shell.go)
-	exploring bool  // inside an explore run (explore.go): read-only tools, minimal harness
+	shell     Shell           // what the bash tool runs (shell.go)
+	commands  []CustomCommand // /name prompt files (instructions.go)
+	exploring bool            // inside an explore run (explore.go): read-only tools, minimal harness
 
 	sessionID string // saved-session file of this conversation (session.go); "" until the first save
 
@@ -84,6 +85,7 @@ func NewAgent(cfg *Config, ui *UI, ask, askLine Asker, user []Profile, cwd strin
 	a.setClient(cfg.BaseURL, cfg.APIKey)
 	go cleanSpills()
 	a.shell = FindShell()
+	a.commands = loadCommands(cwd)
 	a.env = DetectEnv(cwd)
 	a.env.Shell = a.shell.Describe()
 	a.SetModel(cfg.Model)
