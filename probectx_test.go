@@ -101,7 +101,10 @@ func TestProbeSavesContext(t *testing.T) {
 
 	base := SelectProfile("qwen3.5-35b-a3b", both.URL, nil)
 	var out strings.Builder
-	p := RunProbe(context.Background(), NewClient(both.URL, ""), "qwen3.5-35b-a3b", base, &out)
+	p, err := RunProbe(context.Background(), NewClient(both.URL, ""), "qwen3.5-35b-a3b", base, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if p.Ctx != 131072 {
 		t.Fatalf("probe harus menyimpan ctx dari server, dapat %d\n%s", p.Ctx, out.String())
 	}

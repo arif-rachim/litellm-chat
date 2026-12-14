@@ -33,6 +33,7 @@ type TaskPlan struct {
 	Cur      int
 	splits   int
 	steps    int // executor steps spent across the whole run
+	planned  int // subtasks in the first plan, before any split
 
 	// Evidence from the subtask that last failed, for the planner's split.
 	lastReason string
@@ -207,6 +208,13 @@ func subtaskBlock(p *TaskPlan, budget int) string {
 	}
 	if len(t.Files) > 0 {
 		fmt.Fprintf(&b, "Files likely involved: %s\n", strings.Join(t.Files, ", "))
+	}
+	if later := p.Subtasks[p.Cur+1:]; len(later) > 0 {
+		titles := make([]string, len(later))
+		for i, l := range later {
+			titles[i] = l.Title
+		}
+		fmt.Fprintf(&b, "Later subtasks, not yours to do now: %s\n", strings.Join(titles, "; "))
 	}
 	fmt.Fprintf(&b, "Done when this command exits 0: %s\n", t.Verify)
 	if e := strings.TrimSpace(t.Expect); e != "" {

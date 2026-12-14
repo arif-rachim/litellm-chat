@@ -378,8 +378,11 @@ var probeTool = map[string]any{
 	},
 }
 
-// RunProbe sends a few small requests and returns a suggested profile.
-func RunProbe(ctx context.Context, c *Client, model string, base *Profile, w io.Writer) *Profile {
+// RunProbe sends a few small requests and returns a suggested profile. It
+// returns an error, and no profile, when every request failed: a profile built
+// from errors only says "thinking: none" and would override a good built-in
+// one once saved.
+func RunProbe(ctx context.Context, c *Client, model string, base *Profile, w io.Writer) (*Profile, error) {
 	q := "What is 17+25? Answer with just the number."
 	send := func(label string, extra map[string]any, content string, tools bool) probeResult {
 		body := map[string]any{
@@ -406,6 +409,10 @@ func RunProbe(ctx context.Context, c *Client, model string, base *Profile, w io.
 	// Qwen4 and gpt-oss style: a top-level reasoning_effort, "none" to switch off.
 	effOn := send("reasoning_effort=high", map[string]any{"reasoning_effort": "high"}, q, false)
 	effOff := send("reasoning_effort=none", map[string]any{"reasoning_effort": "none"}, q, false)
+	if err := probeFailed(plain, bodyOn, bodyOff, kwOn, kwOff, noThink, effOn, effOff); err != nil {
+		fmt.Fprintf(w, "Gagal: %s\n", err)
+		return nil, err
+	}
 
 	p := *base
 	if base.Limits != nil {
@@ -492,7 +499,28 @@ func RunProbe(ctx context.Context, c *Client, model string, base *Profile, w io.
 	}
 	fmt.Fprintf(w, "Hasil: thinking control = %s, implicit_open = %v, tool_format = %v, ctx = %d, max_tokens = %s\n",
 		t.Control, t.ImplicitOpen, p.ToolFormat, p.Ctx, tok)
-	return &p
+	return &p, nil
+}
+
+// probeFailed is non-nil when no probe request got an answer, so nothing can
+// be learned about the model. A refused key gets its own message.
+func probeFailed(rs ...probeResult) error {
+	var first error
+	for _, r := range rs {
+		if r.err == nil {
+			return nil
+		}
+		if first == nil {
+			first = r.err
+		}
+		if authStatus(r.err) != 0 {
+			return fmt.Errorf("%s. Periksa API key lewat /config (atau LCHAT_API_KEY); profil tidak disimpan", keyRejected(r.err))
+		}
+	}
+	if first == nil {
+		return nil
+	}
+	return fmt.Errorf("semua permintaan probe gagal (%v); profil tidak disimpan", first)
 }
 
 // compact clears thinking fields that don't apply to the chosen control, so

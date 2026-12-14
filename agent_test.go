@@ -296,7 +296,10 @@ func TestProbe(t *testing.T) {
 	for kind, want := range map[string]string{"kwargs": "chat_template_kwargs", "effort": "reasoning_effort", "always": "always", "none": "none"} {
 		srv := serve(kind)
 		base := SelectProfile("m", srv.URL, nil)
-		p := RunProbe(context.Background(), NewClient(srv.URL, ""), "m", base, io.Discard)
+		p, err := RunProbe(context.Background(), NewClient(srv.URL, ""), "m", base, io.Discard)
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
 		srv.Close()
 		if p.Thinking.Control != want {
 			t.Errorf("%s: control = %s, want %s", kind, p.Thinking.Control, want)

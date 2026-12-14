@@ -110,9 +110,9 @@ lchat config        # or type /config inside a session
 The wizard asks four things, in order:
 
 1. **Endpoint**: OpenRouter directly, or LiteLLM / another OpenAI-compatible endpoint (you fill in the address yourself).
-2. **API key**, typed masked. Enter means use the saved one.
+2. **API key**, typed masked. Enter means use the saved one. The key is checked before anything is saved (OpenRouter: `GET /api/v1/key`; LiteLLM and others: the authenticated model list). If the endpoint refuses it (401/403), the wizard says so and asks for another key; an empty answer cancels and leaves the config file untouched.
 3. **Model**: the list is fetched automatically from the endpoint using that key, complete with context size, tool and image support, and price per 1 million tokens. In this picker **numbers select, text filters**: typing `qwen` only narrows the list; what actually selects is the number typed afterwards. `n`/`p` change pages, `=id` forces an id that isn't in the list, an empty Enter cancels.
-4. **Probe**: optional, to detect how that model turns on thinking, then save it as a profile.
+4. **Probe**: optional, to detect how that model turns on thinking, then save it as a profile. If every probe request fails (a refused key, an unreachable endpoint), nothing is saved and the current profile, built-in or not, stays in use.
 
 The result is saved in `~/.config/lchat/config.json` with `600` permissions, and is used immediately by the running session.
 
@@ -222,7 +222,7 @@ For other models or backends, run:
 lchat probe -m <model> --save
 ```
 
-The probe tries every way of switching thinking, checks whether reasoning comes out as a `reasoning_content` field or a `<think>` tag, then tests native tool calls. The result is saved as a profile in `~/.config/lchat/models.json`. That file can be edited manually (`//` comments are allowed):
+The probe tries every way of switching thinking, checks whether reasoning comes out as a `reasoning_content` field or a `<think>` tag, then tests native tool calls. The result is saved as a profile in `~/.config/lchat/models.json`. If no request gets an answer (for example HTTP 401 from a wrong key), the probe stops, says why, exits with status 1 and saves nothing, so a failed run can no longer override a built-in profile with `thinking: none`. That file can be edited manually (`//` comments are allowed):
 
 ```jsonc
 {"profiles": [{
@@ -262,6 +262,7 @@ llm.go             OpenAI-compatible streaming client
 envinfo.go         environment summary sent before the first step
 input.go, render.go  raw-mode line editor and terminal output
 wizard.go, config.go  `lchat config` wizard and config.json
+keycheck.go        API key check before /config saves (401/403 detection)
 attach.go          image attachments (clipboard, /img, pasted paths)
 log.go             JSONL session log
 docs/              design notes, roadmap and user guide (Indonesian)

@@ -817,7 +817,10 @@ func probeMain(args []string) int {
 	fmt.Printf("Profil saat ini: %s\n", base.Describe())
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	p := RunProbe(ctx, NewClient(cfg.BaseURL, cfg.APIKey), cfg.Model, base, os.Stdout)
+	p, err := RunProbe(ctx, NewClient(cfg.BaseURL, cfg.APIKey), cfg.Model, base, os.Stdout)
+	if err != nil {
+		return 1
+	}
 	fmt.Printf("\nSaran profil:\n%s\n", MarshalJSONText(p.compact()))
 	if *save {
 		if err := SaveProfile(cfg.ModelsPath, p); err != nil {

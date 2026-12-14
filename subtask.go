@@ -137,7 +137,7 @@ func (a *Agent) RunTask(ctx context.Context, goal string) error {
 	case err != nil:
 		return err
 	}
-	p := &TaskPlan{Goal: goal, Subtasks: sts}
+	p := &TaskPlan{Goal: goal, Subtasks: sts, planned: len(sts)}
 	a.plan = p
 	a.log.Event("plan", map[string]any{"goal": goal, "subtasks": sts, "planner": a.plannerModel()})
 	defer func() { a.plan, a.sub = nil, nil }()
@@ -158,7 +158,7 @@ func (a *Agent) RunTask(ctx context.Context, goal string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if p.steps > a.limits().MaxSteps*3 {
+		if p.steps > a.taskStepCap(p) {
 			a.ui.Warn("anggaran langkah total habis; tugas dihentikan")
 			break
 		}
@@ -192,6 +192,19 @@ func (a *Agent) RunTask(ctx context.Context, goal string) error {
 		}
 	}
 	return a.finishTask(ctx)
+}
+
+// taskStepCap is how many executor steps a whole /task run may spend. With a
+// per-turn limit it is three turns' worth. Without one (the default,
+// MaxSteps 0) it is four base subtask budgets for every planned subtask:
+// enough for splits and retries, still a stop for a plan that grinds. Before
+// this, MaxSteps 0 made the cap 0 and every run stopped after its first
+// subtask that took a step.
+func (a *Agent) taskStepCap(p *TaskPlan) int {
+	if n := a.limits().MaxSteps; n > 0 {
+		return n * 3
+	}
+	return 4 * max(a.cfg.SubSteps, 1) * max(p.planned, 3)
 }
 
 // preflightGreen runs the subtask's verify command before the subtask starts.
@@ -248,6 +261,12 @@ func (a *Agent) runSubtask(ctx context.Context) (subOutcome, error) {
 		files = append(files, a.rel(m))
 	}
 	s := a.sub
+	if out == outBudget && !s.verified && len(st.mutated) > 0 {
+		// The budget ran out with the last change never checked: run the
+		// done-condition once before calling the subtask a failure. A fix
+		// that landed on the last step is still a fix.
+		a.finalVerify(ctx, t)
+	}
 	if s.verified && s.want != subDone {
 		// The harness saw the verifier pass; the model ran out of steps, or
 		// handed the subtask back, without saying so. The fact wins over the
@@ -280,6 +299,21 @@ func (a *Agent) runSubtask(ctx context.Context) (subOutcome, error) {
 		return subBlocked, nil
 	}
 	return subStopped, nil
+}
+
+// finalVerify runs the subtask's verify command for the harness, after the
+// model's last step, and records the result like a run by the model.
+func (a *Agent) finalVerify(ctx context.Context, t *Subtask) {
+	if !a.allowed(ctx, "bash", commandRisk(t.Verify)) {
+		return
+	}
+	a.ui.Harness("anggaran subtask habis setelah perubahan yang belum dicek: harness menjalankan verifikasinya sekali")
+	a.ui.ToolStart("bash", t.Verify)
+	res := runBash(ctx, a, map[string]any{"command": t.Verify})
+	res.Summary = "bash " + clip(t.Verify, 60)
+	a.ui.ToolDone(res)
+	a.logTool(res, "final-verify")
+	a.sub.noteVerify(t.Verify, res)
 }
 
 // flagVerifierTouched tells the user when a subtask changed a file its own
