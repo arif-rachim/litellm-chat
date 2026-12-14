@@ -69,6 +69,8 @@ type Agent struct {
 	shell     Shell // what the bash tool runs (shell.go)
 	exploring bool  // inside an explore run (explore.go): read-only tools, minimal harness
 
+	sessionID string // saved-session file of this conversation (session.go); "" until the first save
+
 	changed []string // every file changed this session, in order (compaction facts, saved sessions)
 
 	learnedCtx int // window learned from a context-length rejection (retry.go); 0 = none
@@ -113,6 +115,7 @@ func (a *Agent) SetModel(model string) {
 func (a *Agent) Reset() {
 	a.msgs = []Message{{Role: "system", Content: systemPrompt(a.env)}}
 	a.changed = nil
+	a.sessionID = ""
 	a.todos = nil
 	a.plan, a.sub = nil, nil
 }

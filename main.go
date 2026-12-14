@@ -185,6 +185,8 @@ func main() {
 	fs.BoolVar(&cfg.CheckTS, "check-ts", false, "auto-check file .ts dengan tsc --noEmit (lambat)")
 	fs.BoolVar(&cfg.Raw, "raw", false, "tampilkan markdown mentah")
 	fs.BoolVar(&cfg.Verbose, "v", false, "tampilkan output tool lengkap")
+	cont := fs.Bool("continue", false, "lanjutkan sesi terakhir di folder ini")
+	fs.BoolVar(cont, "c", false, "sama dengan --continue")
 	showVersion := fs.Bool("version", false, "tampilkan versi dan tanggal build lalu keluar")
 	fs.BoolVar(showVersion, "V", false, "sama dengan --version")
 	_ = fs.Parse(os.Args[1:])
@@ -248,6 +250,9 @@ func main() {
 		}
 	}
 
+	if *cont {
+		agent.ContinueLatest()
+	}
 	if cfg.APIKey == "" && !strings.Contains(cfg.BaseURL, "localhost") {
 		ui.Warn("belum ada API key. Jalankan `lchat config` atau ketik /config untuk mengaturnya.")
 	}
@@ -300,6 +305,9 @@ func runWith(a *Agent, input string, sigs chan os.Signal, run func(context.Conte
 	err := run(ctx, input)
 	close(done)
 	cancel()
+	if serr := a.SaveSession(); serr != nil {
+		a.ui.Warn("sesi tidak bisa disimpan: " + serr.Error())
+	}
 	switch {
 	case err != nil && isCanceled(err):
 		a.ui.EndResponse()
@@ -496,6 +504,7 @@ func banner(a *Agent) {
 // suggestion list the editor shows while a command is being typed.
 var slashCmds = []Completion{
 	{"/clear", "", "mulai percakapan baru"},
+	{"/resume", "[nomor]", "lihat sesi tersimpan di folder ini, atau lanjutkan salah satunya"},
 	{"/compact", "", "ringkas giliran-giliran lama jadi satu ringkasan (giliran terakhir tetap utuh)"},
 	{"/config", "", "atur endpoint, API key, dan model (dipandu)"},
 	{"/model", "[filter]", "lihat / ganti model lewat pemilih (angka memilih, teks memfilter)"},
@@ -595,6 +604,8 @@ func command(a *Agent, in *input, input string, sigs chan os.Signal) (quit bool)
 		a.Reset()
 		in.pending = nil
 		a.ui.Info("percakapan direset")
+	case "/resume":
+		a.Resume(strings.TrimSpace(strings.TrimPrefix(input, "/resume")))
 	case "/compact":
 		runWith(a, "", sigs, func(ctx context.Context, _ string) error { a.CompactNow(ctx); return nil })
 	case "/img":
