@@ -470,6 +470,11 @@ func runBash(ctx context.Context, a *Agent, args map[string]any) ToolResult {
 	if text == "" {
 		text = "(no output)"
 	}
+	if len(text) > a.cfg.ToolMax && a.cfg.ToolMax > 0 {
+		if p := spill(text); p != "" {
+			note += spillNote(p, text)
+		}
+	}
 	res := ToolResult{
 		Output: fmt.Sprintf("exit_code: %d\n%s%s", code, truncate(text, a.cfg.ToolMax), note),
 		Failed: code != 0,

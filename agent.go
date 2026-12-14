@@ -75,6 +75,7 @@ func NewAgent(cfg *Config, ui *UI, ask, askLine Asker, user []Profile, cwd strin
 		always: map[string]bool{}, cwd: cwd, readFiles: map[string]bool{},
 	}
 	a.setClient(cfg.BaseURL, cfg.APIKey)
+	go cleanSpills()
 	a.env = DetectEnv(cwd)
 	a.SetModel(cfg.Model)
 	a.Reset()

@@ -63,6 +63,7 @@ func newFakeAgent(t *testing.T, replies ...string) (*Agent, *fakeLLM, string, *b
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // saved tool outputs stay out of the real home
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644)
 	cfg := &Config{BaseURL: srv.URL, Model: "qwen3.5-35b-a3b", ToolMax: 8000, MaxSteps: 12, Think: "auto", Yolo: true}
 	var screen bytes.Buffer

@@ -130,6 +130,9 @@ func (a *Agent) toolRisk(name string, args map[string]any) string {
 		if p == "" {
 			p = "."
 		}
+		if name == "read_file" && isSpillPath(a.resolve(p)) {
+			return "" // a saved tool output (spill.go)
+		}
 		return a.pathRisk(a.resolve(p))
 	case "bash":
 		return commandRisk(str(args, "command"))
