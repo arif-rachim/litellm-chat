@@ -139,6 +139,7 @@ const usage = `lchat: agent coding mini untuk terminal (LiteLLM / OpenAI-compati
 Pakai:
   lchat [flag]                 mode interaktif
   lchat [flag] -p "tugas"      sekali jalan (jawaban ke stdout, aktivitas ke stderr)
+  lchat -c                     lanjutkan sesi terakhir di folder ini (lihat juga /resume)
   lchat --task -p "tugas"      pecah tugas besar jadi subtask terverifikasi, lalu kerjakan satu per satu
   lchat -i shot.png -p "apa ini?"   kirim gambar
   lchat config                 atur endpoint, API key, dan model (dipandu)
@@ -149,11 +150,15 @@ Env: LCHAT_BASE_URL, LCHAT_API_KEY, LCHAT_MODEL, LCHAT_CTX, LCHAT_TOOL_MAX,
      LCHAT_PLANNER_MODEL (model penyusun rencana /task; kosong = model utama), LCHAT_SUBTASK_STEPS
      LCHAT_MAX_STEPS (0 = tanpa batas), LCHAT_HARNESS (full | minimal)
      LCHAT_LOG=off mematikan log sesi; LCHAT_LOG_DIR memindahkannya (default ~/.local/state/lchat/sessions)
+     LCHAT_SESSIONS=off berhenti menyimpan sesi untuk --continue / /resume (default ~/.local/state/lchat/saved)
+     LCHAT_SHELL: shell untuk tool bash (path ke bash atau pwsh/powershell); default bash,
+       di Windows Git Bash lalu PowerShell
      Tanpa LCHAT_BASE_URL/LCHAT_API_KEY tapi ada OPENROUTER_API_KEY: langsung ke OpenRouter.
      Semua variabel ini juga dibaca dari ./.env, .env di samping binary lchat,
      dan ~/.config/lchat/.env.
 
-Flag:
+Instruksi proyek: ~/.config/lchat/AGENTS.md, lalu AGENTS.md (atau CLAUDE.md) dari akar git
+  sampai folder kerja. Perintah kustom: .lchat/commands/<nama>.md jadi /<nama>.
 `
 
 func main() {
@@ -165,7 +170,10 @@ func main() {
 	}
 	cfg := baseConfig()
 	fs := flag.NewFlagSet("lchat", flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage); fs.PrintDefaults() }
+	fs.Usage = func() {
+		fmt.Fprint(os.Stderr, usage+"\n"+replHelp(allCommands(cwdOr()))+"\n\nFlag:\n")
+		fs.PrintDefaults()
+	}
 	fs.StringVar(&cfg.Model, "m", cfg.Model, "nama model (alias di LiteLLM)")
 	prompt := fs.String("p", "", "jalankan satu tugas lalu keluar")
 	var images []string
